@@ -1,6 +1,6 @@
 # Commands
 
-This page lists all commands of `idf` 0.1.0. For option names and descriptions, `idf <command> --help` is authoritative. For behavior, the source code is authoritative.
+This page lists all commands of `idf` 0.2.0. For option names and descriptions, `idf <command> --help` is authoritative. For behavior, the source code is authoritative.
 
 ```text
 Usage: idf [OPTIONS] <COMMAND>
@@ -33,11 +33,11 @@ The options below are available to all commands. They can be written before or a
 | `-v, --verbose...` | More output: shows the output of the CMake configuration step, the command lines executed, network retries, the full output of the component manager, and so on. Can be repeated, but the current implementation only distinguishes whether `-v` is given. Mutually exclusive with `-q`. |
 | `-q, --quiet` | Less output: no status lines or progress bars, and no logo. Warnings and errors are still printed. |
 | `-h, --help` | Print help. |
-| `-V, --version` | Print the version. `-V` prints one line, `idf 0.1.0`. `--version` adds a line with the supported ESP-IDF range. |
+| `-V, --version` | Print the version. `-V` prints one line, `idf 0.2.0`. `--version` adds a line with the supported ESP-IDF range. |
 
 ```bash
 $ idf --version
-idf 0.1.0
+idf 0.2.0
 supported ESP-IDF: >=6.0.0, <6.1.0
 ```
 
@@ -588,7 +588,7 @@ idf sdk install [OPTIONS] [VERSION]
 
 - With a version: resolves the latest matching stable release (through the GitHub API; under `--offline`, it is looked up among the installed SDKs), and installs it. Does not write `idf.lock`.
 - Without a version: requires a project. Installs exactly the version in `idf.lock`. If there is no lock, or the lock does not match `idf.toml`, resolves the latest version, installs it, and writes the lock.
-- If the version is outside the supported range, the command fails. For example: `ESP-IDF 5.4 is not supported by idf-next 0.1.0; supported: >=6.0.0, <6.1.0`.
+- If the version is outside the supported range, the command fails. For example: `ESP-IDF 5.4 is not supported by idf-next 0.2.0; supported: >=6.0.0, <6.1.0`.
 - Parts that are already installed are not installed again. While installing, the file lock `~/.idf-next/.lock` is held, and another `idf` process waits for it.
 
 ```bash

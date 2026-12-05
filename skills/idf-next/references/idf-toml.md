@@ -92,7 +92,7 @@ Error: idf::invalid_file
    ·       ──┬──
    ·         ╰── unsupported ESP-IDF release
    ╰────
-  help: idf-next 0.1.0 supports ESP-IDF >=6.0.0, <6.1.0
+  help: idf-next 0.2.0 supports ESP-IDF >=6.0.0, <6.1.0
 ```
 
 TOML syntax errors, type errors, and missing required keys (such as ``missing field `idf` ``) are reported with the title `invalid idf.toml`. The specific cause is in the label. The messages for each validation rule are listed below.
@@ -142,7 +142,7 @@ A `v` prefix is allowed (`"v6.0.1"`). Semver constraints (`"^6.0"`, `">=6.0"`), 
 expected an ESP-IDF release like "6.0" or "6.0.1", got "^6.0"
 ```
 
-The version must be within the range the tool supports (`>=6.0.0, <6.1.0` for 0.1.0). Otherwise the error `ESP-IDF 5.3 is not supported by this idf-next` is reported, as shown above.
+The version must be within the range the tool supports (`>=6.0.0, <6.1.0` for 0.2.0). Otherwise the error `ESP-IDF 5.3 is not supported by this idf-next` is reported, as shown above.
 
 Change this key with `idf sdk use <version>`, not by editing the file. That command installs the SDK and updates the lock at the same time.
 
