@@ -92,7 +92,7 @@ Error: idf::invalid_file
    ·       ──┬──
    ·         ╰── unsupported ESP-IDF release
    ╰────
-  help: idf-next 0.2.0 supports ESP-IDF >=6.0.0
+  help: idf-next 0.3.0 supports ESP-IDF >=6.0.0
 ```
 
 TOML syntax errors, type errors, and missing required keys (such as ``missing field `idf` ``) are reported with the title `invalid idf.toml`. The specific cause is in the label. The messages for each validation rule are listed below.
