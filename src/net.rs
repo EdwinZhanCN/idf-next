@@ -105,7 +105,7 @@ impl Net {
         start: u64,
         end: u64,
         file: &mut File,
-        bar: &indicatif::ProgressBar,
+        bar: &crate::ui::Progress,
     ) -> Result<()> {
         self.ensure_online(url)?;
         if start >= end {

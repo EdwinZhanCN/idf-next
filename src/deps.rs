@@ -445,7 +445,7 @@ pub fn solve(b: &Build) -> Result<Option<Solved>> {
 /// progress notes (`-v` shows everything).
 fn run_manager(mut cmd: std::process::Command) -> Result<()> {
     if crate::ui::verbosity() >= crate::ui::Verbosity::Verbose {
-        return crate::build::run_captured(cmd, "Resolving dependencies");
+        return crate::build::run_captured(cmd, "Resolving dependencies", "component-manager");
     }
     let out = cmd
         .output()
@@ -456,7 +456,10 @@ fn run_manager(mut cmd: std::process::Command) -> Result<()> {
     }
     let mut log = String::from_utf8_lossy(&out.stdout).into_owned();
     log.push_str(&String::from_utf8_lossy(&out.stderr));
-    bail!("Resolving dependencies failed:\n{}", manager_errors(&log));
+    bail!(
+        "Resolving dependencies failed{}",
+        crate::ui::failed_output("component-manager", &manager_errors(&log))
+    );
 }
 
 /// The manager's output without `NOTE:` lines, progress dots, and the

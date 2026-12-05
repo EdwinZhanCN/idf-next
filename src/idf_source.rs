@@ -213,7 +213,7 @@ pub fn fetch(net: &Net, downloads: &Path, tag: &str) -> Result<PathBuf> {
     // A sparse file: only the ranges we write take up disk space.
     file.set_len(size).into_diagnostic()?;
 
-    let hidden = indicatif::ProgressBar::hidden();
+    let hidden = crate::ui::Progress::hidden();
     let tail_len = size.min(256 * 1024);
     net.fetch_range(&url, size - tail_len, size, &mut file, &hidden)?;
     let mut tail = vec![0u8; tail_len as usize];

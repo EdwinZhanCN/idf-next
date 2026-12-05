@@ -430,7 +430,7 @@ impl<'a> Build<'a> {
                 self.installed.python.python().display()
             ))
             .arg("-DCCACHE_ENABLE=0");
-        run_captured(cmd, "CMake configure")?;
+        run_captured(cmd, "CMake configure", "cmake")?;
         Ok(true)
     }
 
@@ -438,8 +438,7 @@ impl<'a> Build<'a> {
     pub fn compile(&self) -> Result<()> {
         let mut cmd = self.tool("cmake")?;
         cmd.arg("--build").arg(self.layout.dir());
-        let status = cmd
-            .status()
+        let status = ui::run(&mut cmd, "ninja", ui::Output::Ninja)
             .into_diagnostic()
             .wrap_err("running cmake --build")?;
         if !status.success() {
@@ -486,11 +485,9 @@ fn symlink(_target: &Path, _link: &Path) -> Result<()> {
 }
 
 /// Run a command, showing its output only with `-v` or when it fails.
-pub fn run_captured(mut cmd: Command, what: &str) -> Result<()> {
-    ui::detail("Running", format!("{cmd:?}"));
+pub fn run_captured(mut cmd: Command, what: &str, tool: &str) -> Result<()> {
     if ui::verbosity() >= ui::Verbosity::Verbose {
-        let status = cmd
-            .status()
+        let status = ui::run(&mut cmd, tool, ui::Output::Shown)
             .into_diagnostic()
             .wrap_err_with(|| format!("running {what}"))?;
         if !status.success() {
@@ -498,6 +495,7 @@ pub fn run_captured(mut cmd: Command, what: &str) -> Result<()> {
         }
         return Ok(());
     }
+    ui::detail("Running", format!("{cmd:?}"));
     let out = cmd
         .output()
         .into_diagnostic()
@@ -505,7 +503,7 @@ pub fn run_captured(mut cmd: Command, what: &str) -> Result<()> {
     if !out.status.success() {
         let mut log = String::from_utf8_lossy(&out.stdout).into_owned();
         log.push_str(&String::from_utf8_lossy(&out.stderr));
-        bail!("{what} failed:\n{}", log.trim_end());
+        bail!("{what} failed{}", ui::failed_output(tool, &log));
     }
     Ok(())
 }

@@ -21,6 +21,41 @@ pub struct Cli {
 
     #[command(subcommand)]
     pub command: Command,
+
+    /// The subcommand names as typed, e.g. `config get` (for `--json`'s `start`).
+    #[arg(skip)]
+    pub command_path: String,
+}
+
+impl Cli {
+    /// Parse the process's arguments. Usage errors exit: as a JSON `result`
+    /// when `--json` was asked for, through clap (and the logo) otherwise.
+    pub fn from_env() -> Cli {
+        use clap::{CommandFactory, FromArgMatches};
+        let fail = |e: clap::Error| -> ! {
+            use clap::error::ErrorKind;
+            let shown = matches!(
+                e.kind(),
+                ErrorKind::DisplayHelp
+                    | ErrorKind::DisplayVersion
+                    | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+            );
+            if !shown && crate::json::requested_in(std::env::args_os().skip(1)) {
+                crate::json::usage_error(&e)
+            }
+            crate::banner::exit(e)
+        };
+        let matches = Cli::command().try_get_matches().unwrap_or_else(|e| fail(e));
+        let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| fail(e));
+        let mut path = Vec::new();
+        let mut m = &matches;
+        while let Some((name, sub)) = m.subcommand() {
+            path.push(name);
+            m = sub;
+        }
+        cli.command_path = path.join(" ");
+        cli
+    }
 }
 
 // Groups the top-level commands the way the plan's command tree does. Clap
@@ -106,6 +141,10 @@ pub struct GlobalArgs {
     /// Less output
     #[arg(short, long, global = true)]
     pub quiet: bool,
+
+    /// Machine-readable output: one JSON event per line on stdout
+    #[arg(long, global = true)]
+    pub json: bool,
 }
 
 impl GlobalArgs {

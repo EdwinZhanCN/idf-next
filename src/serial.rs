@@ -34,18 +34,24 @@ impl PortChoice {
         self.usb.vid == 0x303a && self.usb.pid == 0x1001
     }
 
-    pub fn describe(&self) -> String {
-        let kind = KNOWN
+    /// What the port is (`USB-Serial-JTAG`, `CH343`, …), if known.
+    pub fn kind(&self) -> Option<&'static str> {
+        if self.is_usb_serial_jtag() {
+            return Some("USB-Serial-JTAG");
+        }
+        KNOWN
             .iter()
             .find(|(v, p, _)| *v == self.usb.vid && p.is_none_or(|p| p == self.usb.pid))
-            .map(|(_, _, k)| *k);
-        match (self.is_usb_serial_jtag(), kind) {
-            (true, _) => format!("{} (USB-Serial-JTAG)", self.name),
-            (false, Some(k)) => format!("{} ({k})", self.name),
-            (false, None) if self.usb.vid != 0 => {
+            .map(|(_, _, k)| *k)
+    }
+
+    pub fn describe(&self) -> String {
+        match self.kind() {
+            Some(k) => format!("{} ({k})", self.name),
+            None if self.usb.vid != 0 => {
                 format!("{} ({:04x}:{:04x})", self.name, self.usb.vid, self.usb.pid)
             }
-            (false, None) => self.name.clone(),
+            None => self.name.clone(),
         }
     }
 }
@@ -118,14 +124,10 @@ pub fn select_port(requested: Option<&str>, no_input: bool) -> Result<PortChoice
             };
             Err(miette::miette!(help = help, "no ESP board found on USB"))
         }
-        many if no_input || !stdin_is_terminal() => {
-            let list: Vec<String> = many.iter().map(PortChoice::describe).collect();
-            Err(miette::miette!(
-                help = "Pick one with -p <PORT> (or set IDF_PORT).",
-                "several boards found: {}",
-                list.join(", ")
-            ))
+        many if no_input || !stdin_is_terminal() => Err(crate::json::SeveralPorts {
+            ports: many.to_vec(),
         }
+        .into()),
         many => prompt(many),
     }
 }

@@ -76,7 +76,7 @@ fn flash_built(p: &Prepared, port: &PortChoice, sel: Selection, baud: Option<u32
             .arg(target)
             .env("ESPPORT", &port.name)
             .env("ESPBAUD", baud.to_string());
-        run_tool(cmd, target).map_err(|e| flash_hint(p, e))?;
+        run_tool(cmd, target, "esptool").map_err(|e| flash_hint(p, e))?;
     }
     Ok(())
 }
@@ -314,7 +314,7 @@ pub fn erase(ctx: &Ctx, global: &GlobalArgs, what: EraseWhat, baud: Option<u32>)
                     cmd.arg("erase-flash");
                 }
             }
-            run_tool(cmd, "esptool")
+            run_tool(cmd, "esptool", "esptool")
         }
         EraseWhat::Partition(name) => {
             // parttool.py, as the build's `erase-otadata` target runs
@@ -350,7 +350,7 @@ pub fn erase(ctx: &Ctx, global: &GlobalArgs, what: EraseWhat, baud: Option<u32>)
                 name,
             ]);
             ui::status("Erasing", format!("partition {name}"));
-            run_tool(cmd, "parttool.py")
+            run_tool(cmd, "parttool.py", "parttool")
         }
     }
 }
@@ -403,7 +403,7 @@ pub fn image(
                 .arg("-o")
                 .arg(&file)
                 .arg(format!("@{}", dir.join("flash_args").display()));
-            run_tool(cmd, "esptool merge-bin")?;
+            run_tool(cmd, "esptool merge-bin", "esptool")?;
             file
         }
         ImageFormat::Uf2 | ImageFormat::Dfu => {
@@ -413,7 +413,11 @@ pub fn image(
             };
             let mut cmd = p.build().tool("cmake")?;
             cmd.arg("--build").arg(&dir).arg("--target").arg(target);
-            run_tool(cmd, target)?;
+            run_tool(
+                cmd,
+                target,
+                if target == "dfu" { "mkdfu" } else { "esptool" },
+            )?;
             let built = dir.join(name);
             match &out {
                 Some(o) => {
@@ -511,10 +515,8 @@ fn installed_sdk(ctx: &Ctx) -> Result<Installed> {
 }
 
 /// Run an upstream command with its output on the terminal.
-fn run_tool(mut cmd: Command, what: &str) -> Result<()> {
-    ui::detail("Running", format!("{cmd:?}"));
-    let status = cmd
-        .status()
+fn run_tool(mut cmd: Command, what: &str, tool: &str) -> Result<()> {
+    let status = ui::run(&mut cmd, tool, ui::Output::Shown)
         .into_diagnostic()
         .wrap_err_with(|| format!("running {what}"))?;
     if !status.success() {

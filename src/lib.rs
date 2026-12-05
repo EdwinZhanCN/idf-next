@@ -17,6 +17,7 @@ pub mod fsx;
 pub mod home;
 pub mod idf_source;
 pub mod idf_support;
+pub mod json;
 pub mod kconfig;
 pub mod lockfile;
 pub mod logo;
@@ -36,9 +37,10 @@ use cli::{Cli, Command};
 
 /// Run a parsed command line.
 pub fn run(mut cli: Cli) -> miette::Result<()> {
-    let user = user_config::UserConfig::load()?;
-    if cli.global.port.is_none() {
-        cli.global.port = user.port.clone();
+    if cli.global.json {
+        json::enable();
+        // A prompt would wait for input nobody will type.
+        cli.global.no_input = true;
     }
     let g = &cli.global;
     ui::init(match (g.quiet, g.verbose) {
@@ -47,6 +49,63 @@ pub fn run(mut cli: Cli) -> miette::Result<()> {
         (false, _) => ui::Verbosity::Verbose,
     });
     ui::install_logger();
+    if !json::enabled() {
+        return dispatch(cli);
+    }
+    let project = project::Project::discover(g.project.as_deref())
+        .ok()
+        .flatten();
+    let target = project
+        .as_ref()
+        .map(|p| {
+            build::target(&p.manifest, g.target.as_ref())
+                .as_str()
+                .to_owned()
+        })
+        .or_else(|| g.target.as_ref().map(|t| t.as_str().to_owned()));
+    json::start(
+        &cli.command_path,
+        project.as_ref().map(|p| p.root.as_path()),
+        target.as_deref(),
+        project.as_ref().map(|_| g.profile_name()),
+    );
+    let outcome = refuse_json(&cli).and_then(|()| dispatch(cli));
+    json::finish(outcome)
+}
+
+/// Commands that are interactive or pass an upstream tool's output through
+/// do not run with `--json`; the error says what to use instead.
+fn refuse_json(cli: &Cli) -> miette::Result<()> {
+    let help = match &cli.command {
+        Command::Monitor { .. } | Command::Run { .. } => Some(
+            "Use `idf --json flash`, then drive `idf monitor` through stdin (`expect <regex>`, `exit`).",
+        ),
+        Command::Config {
+            action: cli::ConfigAction::Menu,
+        } => Some("Use `idf --json config set` and `idf --json config explain`."),
+        Command::Size { .. } => Some("Use esp-idf-size's own JSON: `idf size -- --format json2`."),
+        Command::Efuse { .. } => {
+            Some("Use espefuse's own JSON, e.g. `idf efuse summary --format json`.")
+        }
+        Command::Coredump { .. } | Command::Secure { .. } => {
+            Some("Run it without --json; its output is the upstream tool's.")
+        }
+        Command::Debug { .. } | Command::Native { .. } | Command::Completions { .. } => None,
+        _ => return Ok(()),
+    };
+    Err(json::Unsupported {
+        command: cli.command_path.clone(),
+        help: help.map(str::to_owned),
+    }
+    .into())
+}
+
+fn dispatch(mut cli: Cli) -> miette::Result<()> {
+    let user = user_config::UserConfig::load()?;
+    if cli.global.port.is_none() {
+        cli.global.port = user.port.clone();
+    }
+    let g = &cli.global;
     let ctx = || -> miette::Result<sdk::Ctx> {
         Ok(sdk::Ctx {
             home: home::Home::from_env()?,
