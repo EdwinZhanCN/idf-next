@@ -1,12 +1,7 @@
 {
   "skills": {
-    "idf-next-dev": {
-      "computedHash": "452ee71559e4f53ed8148dce0fe4a79c9cfd0b31f376258c45ca839e275bc51a",
-      "source": ".",
-      "sourceType": "local"
-    },
-    "idf-next-upgrade": {
-      "computedHash": "bc416e0f0a2a70f3b15e735efcf9b0815ac46ca55b64886c88410808f6aa3049",
+    "idf-next": {
+      "computedHash": "df8f21974023077d32781fa76ac6d52cd13a791c38d778237d10882361700d47",
       "source": ".",
       "sourceType": "local"
     }

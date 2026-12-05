@@ -1,21 +1,17 @@
----
-name: idf-next-dev
-description: Design rules, architecture and hard-won decisions of idf-next (the `idf` Rust binary that drives ESP-IDF from idf.toml). Read before changing any code under src/ or tests/, before answering how idf-next works or why it does something, and before deciding whether to implement a feature natively or delegate it to an upstream ESP-IDF tool.
----
-
-# Working on idf-next
+# idf-next design
 
 idf-next is a personal ESP-IDF toolchain: one Rust binary, `idf`. A project holds only
 `idf.toml`, `idf.lock` and sources. The daily loop is native Rust; everything else is
 delegated to upstream Python tools running in a venv that `idf` manages and the user never sees.
 
-This skill holds what the code alone does not tell you: the invariants, the reasons behind
+These docs hold what the code alone does not tell you: the invariants, the reasons behind
 non-obvious choices, and how things were verified. The code is the source of truth for
-*what* happens; when the two disagree, fix this skill (see "Keeping this skill true").
+*what* happens; when the two disagree, fix the docs (see "Keeping the docs true").
 
-- Architecture, data flows, directory layouts, upstream environment: [references/architecture.md](references/architecture.md)
-- What was verified on which hardware, known limitations, open questions: [references/status.md](references/status.md)
-- Bumping ESP-IDF, espflash or other upstream pieces: the `idf-next-upgrade` skill
+- Architecture, data flows, directory layouts, upstream environment: [architecture.md](architecture.md)
+- What was verified on which hardware, known limitations, open questions: [status.md](status.md)
+- Bumping ESP-IDF, espflash or other upstream pieces: [upgrading.md](upgrading.md)
+- The usage skill for coding agents that use `idf`: [../skills/idf-next/](../skills/idf-next/SKILL.md)
 
 ## Invariants
 
@@ -130,9 +126,11 @@ Read before "simplifying" any of these.
   `cargo clippy --all-targets -- -D warnings`, `cargo test`.
 - Commit messages are short and imperative; phase work was titled `P<n>: …`.
 
-## Keeping this skill true
+## Keeping the docs true
 
-This skill and its references replace the old PLAN.md and docs site. When a change alters
-behaviour, a layout, an environment variable, a verification result or a limitation, update
-the matching section here **in the same commit**. Record a verification only after actually
-running it, with the hardware and SDK version used. Remove statements the code no longer supports.
+`docs/` replaces the old PLAN.md and docs site. When a change alters behaviour, a layout, an
+environment variable, a verification result or a limitation, update the matching doc **in the
+same commit**. If it changes what a user types or sees (commands, options, idf.toml keys,
+errors an agent would hit), update `skills/idf-next/` too. Record a verification only after
+actually running it, with the hardware and SDK version used. Remove statements the code no
+longer supports.

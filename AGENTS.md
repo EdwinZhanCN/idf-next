@@ -1,16 +1,25 @@
 # idf-next
 
-Design knowledge lives in two skills under `skills/` (Agent Skills format, installable with `npx skills add`), not in docs:
+## Maintaining idf-next
 
-- `skills/idf-next-dev/`: invariants, architecture, non-obvious decisions, and what was verified on which hardware.
-  Read its `SKILL.md` before changing anything under `src/` or `tests/`.
-- `skills/idf-next-upgrade/`: bumping ESP-IDF, espflash and other upstream tools, plus the regression checks.
+Maintainer docs live in `docs/`. Read them before changing anything under `src/` or `tests/`:
 
-Edit skills only under `skills/`. `.claude/skills/` is an installed copy and is git-ignored.
-Run `npx skills add ./ -a claude-code -y` on a fresh clone and after every skill edit. It refreshes the copy and
-`skills-lock.json`; commit the lock file. Don't mix in `npx skills install`: it switches to symlinks via
-`.agents/skills/`, and a later `add` replaces those with copies and leaves `.agents/` stale.
+- `docs/design.md`: invariants, native vs delegated, decisions that look wrong but are not, conventions
+- `docs/architecture.md`: data flows, directory layouts, the environment given to upstream tools
+- `docs/status.md`: what was verified on which hardware, known limitations, open questions
+- `docs/upgrading.md`: moving to new ESP-IDF / espflash / upstream tool versions, regression checks
 
-When a change alters behaviour, a layout, an environment variable, a limitation or a verification result,
-update the matching skill text in the same commit. The code is the source of truth: if a skill disagrees
-with the code, fix the skill.
+The code is the source of truth. When a change alters behaviour, a layout, an environment variable,
+a limitation or a verification result, update the matching doc in the same commit.
+
+## The usage skill
+
+`skills/idf-next/` is a product, not a maintainer doc. It is the Agent Skill that teaches coding agents
+how to *use* `idf`; users install it with `npx skills add EdwinZhanCN/idf-next`. When a change alters
+what users type or see (commands, options, idf.toml keys, error messages, interactive behaviour), update
+`skills/idf-next/SKILL.md` and its `references/` in the same commit.
+
+`.claude/skills/` is a local install of that skill and is git-ignored. Refresh it after editing the skill
+with `npx skills add ./ -a claude-code -y`, and commit `skills-lock.json`. Don't mix in
+`npx skills install`: it switches to symlinks via `.agents/skills/`, and a later `add` replaces those
+with copies and leaves `.agents/` stale.

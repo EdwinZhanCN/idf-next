@@ -1,15 +1,15 @@
----
-name: idf-next-upgrade
-description: Checklist for moving idf-next onto new upstream versions - a new ESP-IDF patch release (6.0.x), a new ESP-IDF series (6.1 and later), a new espflash, or changed upstream tools (component manager, kconfgen, espefuse, esp-idf-size, OpenOCD) - and for re-running the regression checks that prove nothing broke. Use when the user asks to support, test against or bump any of these, or when an upstream release breaks idf.
----
-
 # Upgrading upstream
 
-idf-next delegates heavily, so most maintenance is keeping up with upstream. Read the
-`idf-next-dev` skill first; this checklist assumes its invariants.
+Covers a new ESP-IDF patch release (6.0.x), a new ESP-IDF series (6.1 and later), a new
+espflash, or changed upstream tools (component manager, kconfgen, espefuse, esp-idf-size,
+OpenOCD), and the regression checks that prove nothing broke.
+
+idf-next delegates heavily, so most maintenance is keeping up with upstream. This checklist
+assumes the invariants in [design.md](design.md).
 
 Work on a branch. Record every check you actually ran, with host, SDK version and board, in
-`idf-next-dev/references/status.md`. Don't record a check you skipped.
+[status.md](status.md). Don't record a check you skipped. If the change affects how `idf`
+is used (supported range, chips, commands), update the usage skill in `skills/idf-next/` too.
 
 ## A. New ESP-IDF patch release (e.g. 6.0.4)
 
