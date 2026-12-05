@@ -11,6 +11,6 @@ idf run          # build, flash, monitor
 
 Supports ESP-IDF `>=6.0, <6.1`. Early work in progress.
 
-Docs (English and 简体中文): https://edwinzhancn.github.io/idf-next/ · design notes: [docs/PLAN.md](docs/PLAN.md).
+`idf --help` lists every command; `idf <command> --help` explains one.
 
 License: [MIT](LICENSE).

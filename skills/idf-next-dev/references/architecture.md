@@ -1,0 +1,192 @@
+# idf-next architecture
+
+## `idf build`
+
+```text
+idf.toml, idf.lock, src/, components/
+  │ project::discover, manifest validation
+  ▼
+commands::sdk::ensure_project
+  lock exists and matches [project] idf → install exactly what the lock says (reuse if present)
+  otherwise                              → resolve latest matching release, install, write lock
+  ▼
+build::generate  (each file rewritten only on content change)
+  build/<target>/<profile>/project/
+    CMakeLists.txt          SDKCONFIG, SDKCONFIG_DEFAULTS, EXTRA_COMPONENT_DIRS=components/,
+                            then include IDF's project.cmake unchanged (paths as CMake bracket args)
+    main/CMakeLists.txt     every source under src/ by absolute path (.c .cc .cpp .cxx .S .s,
+                            recursive, hidden dirs skipped), INCLUDE_DIRS src/
+    main/Kconfig*           `source "<abs>"` stubs for src/Kconfig, src/Kconfig.projbuild
+    sdkconfig.defaults      [config] + [profile.<p>.config] (+ PARTITION_TABLE_CUSTOM)
+    partitions.csv          from [[partition]]
+    main/idf_component.yml  from [dependencies], written as JSON (valid YAML); only if any
+    dependencies.lock       seeded from idf.lock in a fresh build dir
+  ▼
+  defaults changed → rm sdkconfig;  any generated file changed or no build.ninja → reconfigure
+  cmake -G Ninja -S project -B build/<t>/<p> -DPYTHON=<venv python> -DIDF_TARGET=<chip> -DCCACHE_ENABLE=0
+    (configure output hidden unless it fails or -v)
+  ▼
+deps::read_solved → deps::merge → idf.lock [[component]]   (deps.stamp skips unchanged merges)
+commands::config::check_build → warnings for unknown / ineffective [config] keys
+  ▼
+cmake --build (Ninja output passed through)
+  ▼
+build/<t>/<p>/<name>.elf .bin .map, bootloader/, partition_table/, flasher_args.json
+project root: compile_commands.json → latest build (left alone if a real file is there)
+```
+
+No-op rebuild ≈ 0.1 s; full example build ≈ 25 s (M-series Mac).
+
+## Dependencies
+
+`[dependencies]` value: requirement string, or a table with one of `version` / `git` (+ `rev`,
+`subdir`) / `path`; conditions `targets = [...]` and `idf = "6.0"` become manifest `rules`
+(`target in [...]`, `idf_version >=6.0.0,<6.1.0`). Path deps are written absolute and must be
+named after their directory (the manager finds components by directory name).
+
+`add` without a requirement solves with `*` and writes `^<resolved>`. `remove` prunes locks no
+longer needed. `update [names]` drops those locks (and deps only they pulled in) and re-solves.
+`add`/`update`/`tree` call the manager's `prepare_components` directly, without CMake.
+Component downloads are cached in `~/.idf-next/components/` (`IDF_COMPONENT_CACHE_PATH`).
+On solve failure the manager's NOTEs, progress dots and no-.git warnings are filtered; `-v` shows all.
+
+## `idf run`
+
+```text
+commands::build::build
+flash_built (after = NoResetNoStub)
+  serial::select_port   -p / IDF_PORT / config.toml port / USB VID-PID probe
+                        (Espressif 303a:*, CP210x, CH340/CH343/CH9102, FTDI; macOS keeps /dev/cu.* only;
+                         one → use it, several → prompt, --no-input or no tty → error listing them)
+  connect               flash baud: -b / flash_baud / 460800
+  preflight             image-header chip ID and revision range, image vs flash size
+                        (failure resets back to the old firmware)
+  write                 every image in flasher_args.json (or --app/--bootloader/--partition-table),
+                        padded to 4 bytes, same-MD5 images skipped; no reset after
+monitor::run
+  open port (RTS released before DTR), baud = ESP_CONSOLE_UART_BAUDRATE (run's -b does not apply)
+  reset once
+  loop: serial → espflash ResolvingPrinter (app ELF + ROM ELF) → terminal
+        Ctrl+R reset, Ctrl+C / Ctrl+] quit, port gone → wait for same-named port
+```
+
+- ROM ELF: largest version under `ESP_ROM_ELF_DIR` not above the chip revision (as
+  esp-idf-monitor). Revision comes from the connection, or `ESP_REV_MIN_FULL` when monitor runs alone.
+- `idf flash` alone uses `HardReset`. `idf monitor` alone does not build or install the SDK;
+  `--no-reset` attaches to running firmware; outside a project it works without decoding.
+- Colours stripped when stdout is not a tty or `NO_COLOR` is set (including crossterm's empty `ESC[m`).
+- `erase`: whole chip; `--partition` reads the table from the board (offset from the build's
+  `PARTITION_TABLE_OFFSET`, default 0x8000); `--region` must be 4K-aligned, checked before connecting.
+- `image`: native merge-bin raw, UF2 (what mkuf2.py calls today) and mkdfu. DFU only for
+  esp32s2/s3/p4; PID parsed as hex like mkdfu (P4 "12" is 0x12); honours `ESP_DFU_PART_SIZE`
+  (default 512 KB). esptool's rewrite of bootloader flash params is not ported: with idf.py's
+  arguments it is a no-op.
+
+## Config commands
+
+Menu structure from `config/kconfig_menus.json`, values from `config/sdkconfig.json`. Other
+values come from running kconfgen with `kconfig.cmake`'s arguments, defaults only, no sdkconfig
+(= what a build produces from `idf.toml`). Kconfig's own defaults are cached in
+`config/idf-defaults.json`, invalidated when `kconfig_menus.json` changes.
+
+- `get`: choice → selected option name, hex → `0x…`, strings unquoted; inactive bool = false,
+  other inactive symbols error with the unmet dependency.
+- `set K=V…`: type/range checked; writes `[config]`, or `[profile.<p>.config]` when `-r`/`--profile`
+  is explicit. Choices are written as the option (`LOG_DEFAULT_LEVEL=debug` →
+  `LOG_DEFAULT_LEVEL_DEBUG = true`, siblings removed). Promptless symbols refused. Re-evaluates
+  and explains values that did not take effect.
+- `diff`: settable symbols differing from Kconfig defaults, split into "in idf.toml" and
+  "changed as a consequence", printed as pasteable TOML; lists idf.toml entries equal to the default.
+- `explain`: type, range, menu path, value and its source, default, dependencies with current
+  values, prompt condition, select/imply sources, conditional defaults, defining file, help.
+- `menu`: kconfgen writes an sdkconfig into `build/<t>/<p>/menuconfig/`, runs `esp_menuconfig`
+  with IDF's menuconfig environment (deprecation NOTEs suppressed via a `runpy` wrapper), then
+  writes changed settable symbols back to `idf.toml`, deleting entries returned to default
+  when that verifiably changes nothing.
+
+## Thin wrappers (`commands/tools.rs`)
+
+All are `python -m <tool>` (debug: `idf.py openocd gdb`) with arguments filled in; anything
+after `--` goes to upstream verbatim; exit code passed back.
+
+| Command | Fills in |
+| --- | --- |
+| `size` | `<build>/<name>.map` when no map given |
+| `secure` | nothing chip-related (espsecure) |
+| `coredump` | `--chip`; selected port when no `--core`/`--port`; app ELF last |
+| `efuse` | `--chip`, `--port` (not with `--virt`); burn gate described in SKILL.md |
+| `debug` | build dirs; `OPENOCD_COMMANDS` for built-in USB-Serial-JTAG; P4 < v3 memory-map workaround |
+
+## Global cache (`IDF_NEXT_HOME`, default `~/.idf-next`)
+
+```text
+sdk/<version>/                 one SDK, installed and removed as a unit
+  esp-idf/                     source without .git, plus version.txt
+  tools/<name>/<version>/      tools.json `install: always` tools + cmake + ninja
+  python/<digest16>/           one venv per Python resolution
+    venv/  espidf.constraints.vX.Y.txt  requirements.txt  env.toml (written last)
+  sdk.toml                     written last; absent = incomplete install
+downloads/                     content-addressed store (sha256-<hex>/, esp-idf/ sparse zips,
+                               constraints/, python/) — enables offline reinstall
+python/                        uv-managed interpreters (default 3.12)
+components/                    component manager cache
+uv-cache/                      uv wheel cache, hard-linked into venvs
+.lock                          held while installing/removing
+```
+
+`sdk remove` deletes only `sdk/<version>/`, so `idf --offline --locked sdk install` rebuilds
+it from `downloads/`. Toolchain archives are verified by sha256 and size, extracted to a temp
+dir then renamed, 4 in parallel. The lock records archives for all three supported hosts so one
+lock works on every machine. `IDF_GITHUB_ASSETS` mirrors downloads (idf_tools.py semantics);
+`GITHUB_TOKEN` authenticates the releases API.
+
+## `idf.lock`
+
+`version = 1`; `[idf] version, commit, source`; `[python] version, exclude-newer,
+constraints digest, requirements digest`; `[[tool]]` with per-host archive url/sha256/size;
+`[[component]]` with source `registry+URL` / `git+URL#COMMIT` / `path+PATH`, version, hash.
+Serialization is deterministic and atomic. `[project] idf` in idf.toml accepts only a series
+(`"6.0"`) or an exact release (`"6.0.1"`), never a semver range.
+
+## Environment given to upstream tools
+
+| Variable | Value |
+| --- | --- |
+| `IDF_PATH` | `sdk/<v>/esp-idf` |
+| `IDF_TOOLS_PATH` | `sdk/<v>/python/<digest16>` (holds the constraints file) |
+| `IDF_PYTHON_ENV_PATH` | its `venv` |
+| `ESP_IDF_VERSION` | series, e.g. `6.0` |
+| tools.json `export_vars` | e.g. `OPENOCD_SCRIPTS`, `ESP_ROM_ELF_DIR` |
+| `PATH` | venv bin, each tool's `export_paths`, `esp-idf/tools`, then the existing PATH |
+| `IDF_TARGET` | chip (build-dir commands) |
+| `IDF_SKIP_CHECK_SUBMODULES` | `1` |
+| `IDF_COMPONENT_MANAGER` | `1` with dependencies, else `0` |
+| `IDF_COMPONENT_CACHE_PATH` | `~/.idf-next/components` |
+
+uv runs with `UV_CACHE_DIR`, `UV_PYTHON_INSTALL_DIR`, `UV_NO_CONFIG=1`, and without
+`VIRTUAL_ENV`, `UV_PYTHON`, `UV_INDEX_URL`, `UV_EXTRA_INDEX_URL`. The uv binary is
+`IDF_NEXT_UV`, else the `uv` beside the real path of `idf` (how the wheel installs it), else PATH.
+
+`idf env` prints this environment; `--shell` prints POSIX exports.
+
+## Variables and user config `idf` reads
+
+Precedence: command line > environment > `~/.config/idf/config.toml` > built-in default.
+Config file location: `$IDF_CONFIG`, else `$XDG_CONFIG_HOME/idf/config.toml`, else
+`~/.config/idf/config.toml`; empty strings count as unset. Only keys `port` and `flash_baud`;
+unknown keys are errors, and the file is read by every command except `--help`/`--version`.
+
+Also read: `IDF_PORT`, `NO_COLOR`, `OPENOCD_COMMANDS`, `ESP_DFU_PART_SIZE`, `IDF_NEXT_HOME`,
+`IDF_NEXT_UV`, `GITHUB_TOKEN`, `IDF_GITHUB_ASSETS`, and for the logo only `TERM`, `COLORTERM`,
+`LC_ALL`/`LC_CTYPE`/`LANG`.
+
+## Terminal logo
+
+`assets/espressif_symbol_512.pbm` is embedded and rasterized to Braille at runtime using the
+real cell aspect ratio (`TIOCGWINSZ` pixels, else `CSI 16 t` with an 80 ms timeout when stdin
+and stdout are ttys, else 2.0; clamped to 1.6–2.6), diagonal gradient #FF8246 → #E8362D →
+#B8123C. Drawn only for `idf`, `idf --help`/`help`, `idf --version`, when stdout is a tty, not
+`TERM=dumb`, not `-q`; piped output is unchanged. Sizes 31/27/20 columns; help logo at most half
+the screen height. Truecolor with `COLORTERM=truecolor|24bit`, red only for `linux`/`ansi`/`vt*`,
+else 256 colours; ASCII when the locale is not UTF-8. Snapshots match the press kit's Python
+reference byte for byte. The symbol is an Espressif trademark used under the press kit's guidelines.

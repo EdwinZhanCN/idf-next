@@ -1,0 +1,70 @@
+# What has been verified, and what has not
+
+All phases P0–P5 are complete (2026-11-13 → 11-20); v0.1.0 tagged 2026-11-21.
+Verification host: macOS arm64 (M-series). SDK: ESP-IDF v6.0.3.
+**Only board ever tested: ESP32-P4 rev v1.3, USB-Serial-JTAG, 16 MB flash.**
+
+Add a line here whenever something is verified for real; say on what.
+
+## Verified
+
+| Area | How |
+| --- | --- |
+| Distribution | `uv tool install` of the macOS arm64 wheel → `idf --version` correct, `uv` beside `idf`. CI repeats this on macOS arm64 and Linux x86_64 (aarch64 is cross-built, not run). |
+| SDK reproducibility | `idf sdk remove 6.0.3` then `idf --offline --locked sdk install`: 50,559 files byte-identical to before, `idf.lock` unchanged. |
+| Build | Of IDF v6.0.3's 458 examples, 195 convert directly to idf.toml layout (192 need the component manager, 63 have custom CMake). 33 sampled across esp32/s3/c6/h2/p4 built with `--offline --locked`; project dirs stayed clean. `security/nvs_encryption_hmac` needs `NVS_SEC_HMAC_EFUSE_KEY_ID = 0`, as upstream requires. |
+| Device loop | `run`, `flash`, `monitor`, `erase`, `image` in daily use on the P4. Panic backtraces decode to full call chains with line numbers. Unplug/replug during `run` reconnects on the same port (output resumes near `cpu_start`). |
+| Image | merge-bin raw, UF2, DFU byte-identical to `idf native merge-bin / uf2 / dfu`, DFU also with `ESP_DFU_PART_SIZE=0x10000`. |
+| User config | `port` precedence verified; `flash_baud = 115200` confirmed on board. |
+| Config | `config set` and `config menu` changed partition offset (0x9000), flash size (16 MB), tick rate, log level, release optimisation; flashed to P4, boot log confirmed; project dir still clean. |
+| Dependencies | Registry (`espressif/led_strip`, `espressif/button`), git (`idf-extra-components` `pid_ctrl` subdir) and path deps built and ran on P4; no `managed_components`/`dependencies.lock` in project. |
+| size | `--format json2` identical to `idf native size`. |
+| secure | Offline keygen/sign/verify identical to direct `espsecure`. |
+| efuse | `--virt` summary identical, virtual burn works; real chip: read-only `summary` on P4 only. Never burned a real eFuse. |
+| debug | P4 v1.3 built-in USB-Serial-JTAG with `board/esp32p4-builtin.cfg` + `gdb_memory_map disable`; GDB connects, hardware breakpoint at `app_main`. |
+
+## Not verified
+
+- UART-bridge boards (CP210x, CH34x): reset timing follows espflash, never tested.
+- FTDI / bridge debug: uses SDK default OpenOCD args; user must set `OPENOCD_COMMANDS`.
+- Any real chip other than the P4 for flash, monitor, debug, efuse.
+- `coredump` on a real dump (only argument assembly checked).
+- Linux hosts beyond CI's `idf --version`.
+
+## Known limitations
+
+Device
+- No monitor log-to-file, timestamps, or esp-idf-monitor's Ctrl+T menu.
+- Killing `idf native … monitor` leaves idf.py's child running (Ctrl+C in a terminal is fine).
+
+Build
+- `EMBED_FILES` / `EMBED_TXTFILES` and custom CMake for `main` cannot be expressed in idf.toml.
+- Running upstream Python writes `__pycache__` into the shared SDK dir.
+- The bootloader subproject reruns CMake after sdkconfig changes and its output leaks into
+  `idf build` (idf.py does the same).
+
+Config
+- `config set` checks only the value being set; knock-on changes show only in `config diff`.
+- Symbols with a hidden prompt (e.g. `ESP_CONSOLE_UART_BAUDRATE` behind
+  `ESP_CONSOLE_UART_CUSTOM`) are written with a warning, not refused.
+
+Dependencies
+- First configure of a fresh build dir needs network (no `manifest_hash` → solve). True offline
+  needs a ported resolver or computing `manifest_hash`.
+- `add`/`update`/`tree` give the manager the last configure's `config/sdkconfig.json`; before
+  any configure, Kconfig `matches` rules don't apply, and after changing `[config]` it is stale.
+- With `targets`-limited deps, `idf.lock` is the union over chips; entries are never pruned on chip switch.
+- The manager's git cache breaks on `file://` repos (`not a tree object`); https is fine.
+
+Platform
+- Hosts: macOS arm64, Linux x86_64, Linux aarch64. Anything else: `unsupported host`.
+- Build System v2 (preview in IDF 6.0) is not used; stay on v1 until it is stable.
+
+## Open questions
+
+- Should user components' options live in idf.toml (translated to Kconfig) or keep their own
+  Kconfig files? Today `src/Kconfig*` and components' own Kconfig both work.
+- Which chips to support by default? Any `esp32*` name is accepted; `chip::KNOWN_CHIPS` lists
+  IDF 6.0's non-preview chips. This decides the test matrix.
+- The terminal logo uses the Espressif trademark: confirm the press kit guidelines allow it in a
+  wheel published to PyPI.

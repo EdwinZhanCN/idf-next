@@ -3,3 +3,6 @@
 *.lock.tmp
 *.snap.new
 .DS_Store
+# Installed from skills/ by `npx skills add ./ -a claude-code -y`
+/.claude/skills/
+/.agents/skills/
