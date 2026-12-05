@@ -117,10 +117,17 @@ You usually have no terminal, so some commands behave differently. Follow these 
 - **Port**: auto-detected by USB VID/PID. If several boards are connected, a run without a
   terminal fails and lists them. Pick one with `-p <port>` or `IDF_PORT`. Pass `--no-input`
   so `idf` never waits for a prompt.
-- **`idf monitor` and `idf run` never exit on their own** without a terminal. Always bound them:
-  `idf flash && timeout 15 idf monitor` (on macOS without coreutils: `perl -e 'alarm 15; exec @ARGV' idf monitor`),
-  or start them in the background and kill them; the monitor exits cleanly on SIGTERM or
-  SIGINT. `monitor` resets the chip on start, so you capture the boot log; `--no-reset`
+- **Without a terminal, drive the monitor through stdin.** It reads one command per line and
+  exits at the end of its input:
+  ```sh
+  printf 'expect --timeout 20 Hello\n' | idf run --no-input          # exit 0 once matched, 110 on timeout
+  printf 'expect --timeout 30 boot done\napp-flash\nexpect --timeout 120 boot done\n' | idf monitor
+  ```
+  The regex is the rest of the line; don't quote it (quotes become part of the pattern).
+  Commands: `expect [--timeout <s>] <regex>`, `reset`, `app-flash`, `flash`, `send <text>`,
+  `sleep <s>`, `exit`. With no input at all (`</dev/null`, or started in the background) it
+  never exits: bound it with `timeout 15 idf monitor` and it stops cleanly on SIGTERM.
+  `monitor` resets the chip on start, so you capture the boot log; `--no-reset`
   attaches to running firmware. Backtraces are decoded with source lines. The monitor is
   esp-idf-monitor, so its output and Ctrl+T keys are the same as with `idf.py monitor`.
 - **`idf config menu` needs a terminal.** Use `config set` instead, or ask the user to run it.

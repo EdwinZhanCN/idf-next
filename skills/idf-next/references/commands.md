@@ -381,8 +381,12 @@ idf monitor [OPTIONS]
 - Keys are esp-idf-monitor's: Ctrl+] exits, Ctrl+T Ctrl+H lists the others (reset, log to
   file, …). Ctrl+T Ctrl+F and Ctrl+T Ctrl+A rebuild and flash with `idf` (all images or the
   application only) for the same target, profile and port, then return to the monitor.
-- Without a terminal it runs non-interactively and never exits on its own; SIGINT and SIGTERM
-  stop it cleanly.
+- Without a terminal it runs non-interactively and reads commands from stdin, one per line:
+  `expect [--timeout <seconds>] <regex>`, `reset`, `app-flash`, `flash`, `send <text>`,
+  `sleep <seconds>`, `exit` and others (listed when it starts). The `expect` regex is the rest
+  of the line, unquoted: quotes become part of the pattern. It exits at the end of its
+  input; a timed-out `expect` exits with code 110. With empty stdin it only watches and never
+  exits; SIGINT and SIGTERM stop it cleanly.
 
 ### idf erase
 
