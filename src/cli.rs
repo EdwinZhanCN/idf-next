@@ -202,7 +202,7 @@ pub enum Command {
     },
     /// Erase flash, a partition, or a region
     Erase {
-        /// Erase one partition (by name, from the table on the board)
+        /// Erase one partition (by name, from the build's partition table)
         #[arg(long, value_name = "NAME", conflicts_with = "region")]
         partition: Option<String>,
         /// Erase SIZE bytes at OFFSET (multiples of 4K, e.g. 0x9000 24K)

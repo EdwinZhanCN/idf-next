@@ -398,7 +398,7 @@ idf erase [OPTIONS]
 
 | Option | Description |
 | --- | --- |
-| `--partition <NAME>` | Erase one partition by name, with `parttool.py`. The partition table is read from the board. Mutually exclusive with `--region`. |
+| `--partition <NAME>` | Erase one partition by name, with `parttool.py`. Its offset and size come from the build's partition table. Mutually exclusive with `--region`. |
 | `--region <OFFSET> <SIZE>` | Erase `SIZE` bytes at `OFFSET` (`esptool erase-region`). Must be a non-zero multiple of 4K, for example `0x9000 24K`. |
 | `-b, --baud <BAUD>` | Baud rate. Defaults to the user config `flash_baud`, then to 460800. |
 
@@ -407,8 +407,10 @@ idf erase [OPTIONS]
   outside a project it runs with the newest installed SDK and detects the chip.
 - `OFFSET` and `SIZE` use the same syntax as partition sizes in `idf.toml`: integers, `0x…`,
   `24K`, `1M`. Alignment is checked before the chip is connected.
-- `--partition` uses the build's `PARTITION_TABLE_OFFSET` (default `0x8000`). If the
-  partition is not on the board, parttool fails.
+- `--partition` looks the partition up in the partition table of the current target and
+  profile's build, as `idf.py erase-otadata` does, so the project must have been built; the
+  board is assumed to hold that table. A name not in it fails before connecting
+  (`Partition does not exist`). Outside a project the table is read from the board.
 
 > **Warning.** Erasing is not reversible. `idf erase` with no option erases the entire flash, including data in NVS.
 

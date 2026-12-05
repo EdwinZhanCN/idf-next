@@ -91,6 +91,10 @@ Read before "simplifying" any of these.
   `timeout`'s SIGTERM go straight to the monitor, which exits cleanly on both, and no orphan
   keeps the port open. Its `-m` is `idf -C <root> -t <target> --profile <p> -p <port>`, so
   Ctrl+T Ctrl+F / Ctrl+A rebuild with idf; the hidden `idf app-flash` exists for the latter.
+- **`erase --partition` uses the build's partition table,** as IDF's own `erase-otadata` target
+  does, not the one on the board: reading it needs esptool `read-flash`, which fails at 460800
+  on some bridges (P4 v1.0 + CH343) where writing works. The cost: if the board holds another
+  project's table, the offsets are this project's.
 - **`run` passes `-b` to flashing only;** the monitor uses the console baud rate (`idf.py -b`
   applies to both, which is rarely what anyone wants).
 - **`sdkconfig` is deleted when `sdkconfig.defaults` changes.** IDF defaults only fill missing

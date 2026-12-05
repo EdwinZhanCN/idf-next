@@ -85,8 +85,11 @@ idf monitor [--no-reset]       (no build; the SDK is the project's, or the newes
 - `erase`: `python -m esptool [--chip <t>] -p … -b … erase-flash` (the `erase-flash` target's
   command), or `erase-region <off> <size>` after checking 4K alignment before connecting.
   `--partition` runs `parttool.py -p … -b … [--esptool-args before=… after=…]
+  --partition-table-file <build>/partition_table/partition-table.bin
   --partition-table-offset <PARTITION_TABLE_OFFSET or 0x8000> erase_partition --partition-name <n>`,
-  which reads the table from the board. Outside a project there is no `--chip`; esptool detects it.
+  as the `erase-otadata` target runs otatool.py (it passes the source CSV; the binary is what
+  was flashed). Unbuilt → error before connecting. Outside a project there is no table file,
+  so parttool reads the table from the board, and no `--chip`; esptool detects it.
 - `image`: `bin` is `python -m esptool --chip <t> merge-bin -o <out> @flash_args` in the build
   dir (the `merge-bin` target's command; default output `merged-binary.bin`); `uf2` and `dfu`
   run the build's targets (mkuf2 via esptool, mkdfu, which reads `ESP_DFU_PART_SIZE`) and copy

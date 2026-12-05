@@ -283,9 +283,13 @@ pub fn erase(ctx: &Ctx, global: &GlobalArgs, what: EraseWhat, baud: Option<u32>)
     if let EraseWhat::Region(offset, size) = &what {
         check_region(offset.0, size.0)?;
     }
+    let tools = Tools::load(ctx, global, "erase")?;
+    let table_file = match &what {
+        EraseWhat::Partition(_) => tools.partition_table()?,
+        _ => None,
+    };
     let port = serial::select_port(global.port.as_deref(), global.no_input)?;
     let baud = baud.unwrap_or(serial::DEFAULT_FLASH_BAUD).to_string();
-    let tools = Tools::load(ctx, global, "erase")?;
 
     let mut cmd = Command::new(tools.installed().python.python());
     tools.env().apply(&mut cmd);
@@ -314,7 +318,8 @@ pub fn erase(ctx: &Ctx, global: &GlobalArgs, what: EraseWhat, baud: Option<u32>)
         }
         EraseWhat::Partition(name) => {
             // parttool.py, as the build's `erase-otadata` target runs
-            // otatool.py; the partition table is read from the board.
+            // otatool.py: with the build's partition table. Outside a
+            // project parttool reads the table from the board.
             let config = tools.sdkconfig();
             let table = config
                 .get("PARTITION_TABLE_OFFSET")
@@ -335,6 +340,9 @@ pub fn erase(ctx: &Ctx, global: &GlobalArgs, what: EraseWhat, baud: Option<u32>)
                 cmd.arg("--esptool-args")
                     .arg(format!("before={before}"))
                     .arg(format!("after={after}"));
+            }
+            if let Some(file) = &table_file {
+                cmd.arg("--partition-table-file").arg(file);
             }
             cmd.args(["--partition-table-offset", &table]).args([
                 "erase_partition",
@@ -465,6 +473,24 @@ impl Tools {
             Tools::Project(p) => Some(p.layout.target.as_str()),
             Tools::Bare(_) => None,
         }
+    }
+
+    /// The partition table the project's build flashes; none outside one.
+    fn partition_table(&self) -> Result<Option<PathBuf>> {
+        let Tools::Project(p) = self else {
+            return Ok(None);
+        };
+        let file = p.layout.dir().join("partition_table/partition-table.bin");
+        if !file.is_file() {
+            return Err(miette::miette!(
+                help =
+                    "Run `idf build` first; the partition is found in the build's partition table.",
+                "this project has not been built for {} ({})",
+                p.layout.target,
+                p.layout.profile
+            ));
+        }
+        Ok(Some(file))
     }
 
     fn sdkconfig(&self) -> Sdkconfig {
