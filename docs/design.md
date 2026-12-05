@@ -16,6 +16,7 @@ non-obvious choices, and how things were verified. The code is the source of tru
 - Architecture, data flows, directory layouts, upstream environment: [architecture.md](architecture.md)
 - What was verified on which hardware, known limitations, open questions: [status.md](status.md)
 - Bumping ESP-IDF or other upstream pieces: [upgrading.md](upgrading.md)
+- Proposal for machine-readable output (`--json`, later `idf serve`): [json.md](json.md)
 - The usage skill for coding agents that use `idf`: [../skills/idf-next/](../skills/idf-next/SKILL.md)
 
 ## Invariants

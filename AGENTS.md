@@ -7,6 +7,7 @@ Maintainer docs live in `docs/`. Read them before changing anything under `src/`
 - `docs/design.md`: invariants, native vs delegated, decisions that look wrong but are not, conventions
 - `docs/architecture.md`: data flows, directory layouts, the environment given to upstream tools
 - `docs/status.md`: what was verified on which hardware, known limitations, open questions
+- `docs/json.md`: proposal for `--json` output and a later `idf serve` RPC mode
 - `docs/upgrading.md`: moving to new ESP-IDF / upstream tool versions / Rust crates, regression checks
 
 The code is the source of truth. When a change alters behaviour, a layout, an environment variable,
