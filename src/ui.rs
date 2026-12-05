@@ -112,7 +112,7 @@ pub fn bar(len: u64, prefix: &'static str, label: impl Into<String>) -> Progress
     bar
 }
 
-/// Route the `log` records of libraries (espflash) to `-v` detail lines.
+/// Route the `log` records of libraries (reqwest, …) to `-v` detail lines.
 pub fn install_logger() {
     struct Logger;
     impl log::Log for Logger {

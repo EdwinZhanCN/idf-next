@@ -1,8 +1,13 @@
 # idf-next design
 
-idf-next is a personal ESP-IDF toolchain: one Rust binary, `idf`. A project holds only
-`idf.toml`, `idf.lock` and sources. The daily loop is native Rust; everything else is
-delegated to upstream Python tools running in a venv that `idf` manages and the user never sees.
+idf-next replaces `idf.py`: one Rust binary, `idf`, driven by `idf.toml`, plus a
+reproducible environment manager. A project holds only `idf.toml`, `idf.lock` and sources.
+
+What idf-next owns: the project model (idf.toml → a generated CMake project), `idf.lock`, the
+managed SDK, toolchains and Python venv, and the configuration UX. What it does not own: anything
+that talks to a chip or reads firmware. Flashing, monitoring, erasing, image formats, size,
+coredump, efuse and debugging are upstream's (esptool, esp-idf-monitor, parttool, mkuf2, mkdfu,
+esp-idf-size, …), called the way `idf.py` calls them, in a venv the user never sees.
 
 These docs hold what the code alone does not tell you: the invariants, the reasons behind
 non-obvious choices, and how things were verified. The code is the source of truth for
@@ -10,7 +15,7 @@ non-obvious choices, and how things were verified. The code is the source of tru
 
 - Architecture, data flows, directory layouts, upstream environment: [architecture.md](architecture.md)
 - What was verified on which hardware, known limitations, open questions: [status.md](status.md)
-- Bumping ESP-IDF, espflash or other upstream pieces: [upgrading.md](upgrading.md)
+- Bumping ESP-IDF or other upstream pieces: [upgrading.md](upgrading.md)
 - The usage skill for coding agents that use `idf`: [../skills/idf-next/](../skills/idf-next/SKILL.md)
 
 ## Invariants
@@ -33,15 +38,22 @@ No change may break these. If a change seems to need it, stop and ask the user.
    and resolution digest, and components. It is independent of the tool's version. Upgrading is
    an explicit action (`sdk use`, `update`). There is deliberately no global `--idf-version`.
 8. **Artifacts stay in `build/`;** SDK, toolchains and venvs stay in `~/.idf-next/`.
-9. **Native means byte-identical.** Anything implemented natively must produce output
-   byte-identical to the upstream tool it replaces, proven by a differential test.
+9. **Upstream calls equal idf.py's.** Where `idf.py` runs an upstream tool or a build target,
+   `idf` runs the same one with the same arguments and environment (bar the port/baud it
+   picked and the `-m` command handed to the monitor), proven without hardware by comparing
+   with `idf native` (R4) or by a unit test pinned to what `idf.py` ran. Anything `idf` does
+   natively instead must produce byte-identical output.
 
 ## Native or delegated
 
-- **Native**: frequent, latency-sensitive, or output must look good: SDK/toolchain install,
-  build orchestration, flash, monitor, erase, image export (merge-bin, UF2, DFU).
-- **Delegated**: infrequent, risky, or large and moving with IDF: Kconfig evaluation
-  (kconfgen), menuconfig, ldgen, component manager, size, coredump, efuse, secure, debug.
+- **Native**: what `idf.py` and IDF have no equivalent for, or do slowly: SDK/toolchain
+  install, the idf.toml → CMake project generation, build orchestration, `config`'s fast path,
+  serial port selection by USB VID/PID.
+- **Delegated**: everything else, and always anything that touches a chip: flash, run and
+  `app-flash` (the build's `flash`/`*-flash` targets, so esptool gets the build's arguments),
+  monitor (esp-idf-monitor), erase (esptool, parttool), image (esptool merge-bin, the `uf2`/`dfu`
+  targets), Kconfig evaluation (kconfgen), menuconfig, ldgen, component manager, size,
+  coredump, efuse, secure, debug.
 - **Delegation is a thin wrapper**: fill in arguments `idf` already knows (chip, port, ELF,
   map, build dirs), pass output through, return the exit code. Never parse human-readable
   upstream output; when structured data is needed use the tool's JSON (kconfgen `json` /
@@ -49,7 +61,8 @@ No change may break these. If a change seems to need it, stop and ask the user.
   ruamel.yaml).
 - **Port only when a delegated tool gets in the way** (slow, ugly, flaky), and only with a
   differential test. Likely candidates: Kconfig evaluation, the component resolver.
-  eFuse and secure are never ported.
+  Nothing that talks to a chip is ported: idf-next once flashed and monitored through espflash
+  and had to own reset timing per board and chip revision, which only hardware could test.
 
 ## Module map
 
@@ -62,17 +75,24 @@ Each `src/` file is one module; `//!` headers say more.
 | Project files | `manifest.rs` (idf.toml), `lockfile.rs` (idf.lock), `project.rs` (discovery, toml_edit edits validated before write), `diagnostic.rs`, `chip.rs`, `idf_support.rs`, `user_config.rs` |
 | SDK & env | `home.rs`, `platform.rs`, `sdk.rs`, `idf_source.rs`, `tools_json.rs`, `python.rs`, `net.rs`, `archive.rs`, `fsx.rs` |
 | Build & config | `build.rs` (idf.toml → CMake project), `deps.rs` (component manager glue), `kconfig.rs` + embedded `kconfig_why.py` |
-| Device | `firmware.rs`, `serial.rs`, `monitor.rs`, `image.rs` |
+| Device | `commands/device.rs` (flash, run, monitor, erase, image: upstream invocations), `serial.rs` (port selection), `firmware.rs` (sdkconfig, project_description.json) |
 
 ## Decisions that look wrong but are not
 
 Read before "simplifying" any of these.
 
-- **Reset exactly once in `run`.** espflash already resets after writing; a second reset
-  interrupts the boot (on P4 USB-Serial-JTAG: a second `CHIP_USB_UART_RESET` near `app_main`,
-  repeated resets can panic the ROM). So `run` flashes with `NoResetNoStub` and the monitor
-  resets after opening the port and setting the baud, which also keeps UART-bridge boards from
-  losing the first lines. Open the port releasing **RTS before DTR**; reversed, opening resets.
+- **`flash` runs CMake targets, not esptool.** `idf.py flash` is `ESPPORT=… ESPBAUD=… ninja
+  flash`; the target's arguments (offsets, flash mode, `--before`/`--after`, encryption) come
+  from the build. Calling esptool directly would mean re-deriving them.
+- **`image --format bin` calls esptool directly** with `@flash_args`, the same command the
+  `merge-bin` target runs: the target goes through `run_serial_tool.cmake`, which prints notes
+  about unset ports and baud rates that merging never uses.
+- **`monitor` execs esp-idf-monitor** (on Unix) instead of waiting for it: Ctrl+C and a
+  `timeout`'s SIGTERM go straight to the monitor, which exits cleanly on both, and no orphan
+  keeps the port open. Its `-m` is `idf -C <root> -t <target> --profile <p> -p <port>`, so
+  Ctrl+T Ctrl+F / Ctrl+A rebuild with idf; the hidden `idf app-flash` exists for the latter.
+- **`run` passes `-b` to flashing only;** the monitor uses the console baud rate (`idf.py -b`
+  applies to both, which is rarely what anyone wants).
 - **`sdkconfig` is deleted when `sdkconfig.defaults` changes.** IDF defaults only fill missing
   values; `idf.toml` is the single source of truth.
 - **Hex-looking strings are emitted verbatim in `sdkconfig.defaults`.** Kconfig reads hex
@@ -108,9 +128,9 @@ Read before "simplifying" any of these.
 - **`debug` on P4 rev < v3** (`ESP32P4_SELECTS_REV_LESS_V3`) adds `-c 'gdb_memory_map disable'`:
   the OpenOCD flash stub hits a PMP fault at `0x43ff8000`. With built-in USB-Serial-JTAG,
   `OPENOCD_COMMANDS=-f board/<chip>-builtin.cfg` is set unless the user set it.
-- **espflash is pinned `=4.7.0` with the `cli` feature** only to reuse `ResolvingPrinter`
-  (no SemVer guarantee). Do not call `DeviceInfo::rom()`: it links espflash's 7.7 MB of ROM
-  ELFs; ROM ELFs come from the SDK's `esp-rom-elfs` instead.
+- **A failed flash for esp32p4 adds a hint about `ESP32P4_SELECTS_REV_LESS_V3`** whenever it is
+  not set: IDF builds for P4 v3 by default and esptool refuses that image on earlier chips. The
+  hint is added without parsing esptool's output.
 
 ## Conventions
 

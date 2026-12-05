@@ -13,8 +13,8 @@ Add a line here whenever something is verified for real; say on what.
 | Distribution | `uv tool install` of the macOS arm64 wheel → `idf --version` correct, `uv` beside `idf`. CI repeats this on macOS arm64 and Linux x86_64 (aarch64 is cross-built, not run). |
 | SDK reproducibility | `idf sdk remove 6.0.3` then `idf --offline --locked sdk install`: 50,559 files byte-identical to before, `idf.lock` unchanged. |
 | Build | Of IDF v6.0.3's 458 examples, 195 convert directly to idf.toml layout (192 need the component manager, 63 have custom CMake). 33 sampled across esp32/s3/c6/h2/p4 built with `--offline --locked`; project dirs stayed clean. `security/nvs_encryption_hmac` needs `NVS_SEC_HMAC_EFUSE_KEY_ID = 0`, as upstream requires. |
-| Device loop | `run`, `flash`, `monitor`, `erase`, `image` in daily use on the P4. Panic backtraces decode to full call chains with line numbers. Unplug/replug during `run` reconnects on the same port (output resumes near `cpu_start`). |
-| Image | merge-bin raw, UF2, DFU byte-identical to `idf native merge-bin / uf2 / dfu`, DFU also with `ESP_DFU_PART_SIZE=0x10000`. |
+| Device commands (upstream calls) | Without hardware, IDF 6.0.3, esp32p4 project (2026-12-05): esptool's command line for `flash`, `flash --app`, `flash --bootloader` and `erase` is identical to `idf native flash / app-flash / bootloader-flash / erase-flash`; esp-idf-monitor's arguments match `idf native monitor` up to `-m`; `idf -C … -t … --profile … -p … app-flash` (monitor's Ctrl+T command) parses. |
+| Image | `idf image --format bin / uf2 / dfu` byte-identical to `idf native merge-bin / uf2 / dfu`, DFU also with `ESP_DFU_PART_SIZE=0x10000` (2026-12-05, upstream tools since the switch from espflash). |
 | User config | `port` precedence verified; `flash_baud = 115200` confirmed on board. |
 | Config | `config set` and `config menu` changed partition offset (0x9000), flash size (16 MB), tick rate, log level, release optimisation; flashed to P4, boot log confirmed; project dir still clean. |
 | Dependencies | Registry (`espressif/led_strip`, `espressif/button`), git (`idf-extra-components` `pid_ctrl` subdir) and path deps built and ran on P4; no `managed_components`/`dependencies.lock` in project. |
@@ -25,7 +25,11 @@ Add a line here whenever something is verified for real; say on what.
 
 ## Not verified
 
-- UART-bridge boards (CP210x, CH34x): reset timing follows espflash, never tested.
+- **The device commands on any board since they moved from espflash to esptool and
+  esp-idf-monitor** (branch `delegate-device-tools`). To check on the P4: `idf run` boots and
+  decodes a panic, `idf flash --app`, `idf monitor --no-reset`, `idf erase --partition nvs`,
+  Ctrl+T Ctrl+A inside the monitor, and `timeout 15 idf monitor` with no tty.
+- UART-bridge boards (CP210x, CH34x): reset is esptool's / esp-idf-monitor's, as with idf.py.
 - FTDI / bridge debug: uses SDK default OpenOCD args; user must set `OPENOCD_COMMANDS`.
 - Any real chip other than the P4 for flash, monitor, debug, efuse.
 - `coredump` on a real dump (only argument assembly checked).
@@ -34,7 +38,10 @@ Add a line here whenever something is verified for real; say on what.
 ## Known limitations
 
 Device
-- No monitor log-to-file, timestamps, or esp-idf-monitor's Ctrl+T menu.
+- `idf monitor` does not expose `idf.py monitor`'s `--print-filter`, `--timestamps`,
+  `--encrypted` or color options (Ctrl+T in the monitor still works, including log to file).
+- A failed flash no longer explains a chip/image mismatch itself; esptool's message is shown,
+  plus the `ESP32P4_SELECTS_REV_LESS_V3` hint for esp32p4.
 - Killing `idf native … monitor` leaves idf.py's child running (Ctrl+C in a terminal is fine).
 
 Build

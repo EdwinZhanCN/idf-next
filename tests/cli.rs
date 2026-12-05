@@ -240,7 +240,7 @@ fn erase_checks_the_region_before_connecting() {
 }
 
 #[test]
-fn monitor_names_the_port_it_cannot_open() {
+fn monitor_outside_a_project_needs_an_installed_sdk() {
     let home = tempfile::tempdir().unwrap();
     let empty = tempfile::tempdir().unwrap();
     idf_in(home.path())
@@ -248,7 +248,5 @@ fn monitor_names_the_port_it_cannot_open() {
         .args(["monitor", "-p", "/dev/idf-next-no-such-port"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains(
-            "opening /dev/idf-next-no-such-port",
-        ));
+        .stderr(predicate::str::contains("outside a project"));
 }

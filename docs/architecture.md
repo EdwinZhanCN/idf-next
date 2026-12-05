@@ -50,37 +50,47 @@ longer needed. `update [names]` drops those locks (and deps only they pulled in)
 Component downloads are cached in `~/.idf-next/components/` (`IDF_COMPONENT_CACHE_PATH`).
 On solve failure the manager's NOTEs, progress dots and no-.git warnings are filtered; `-v` shows all.
 
-## `idf run`
+## Device commands
+
+Everything that talks to a chip is an upstream tool, run in the SDK environment the way
+`idf.py` runs it (invariant 9). `idf` only picks the port and baud rate.
 
 ```text
-commands::build::build
-flash_built (after = NoResetNoStub)
+idf run = idf flash, then idf monitor (as `idf.py flash monitor`)
+
+idf flash [--app | --bootloader | --partition-table]
+  commands::build::build
   serial::select_port   -p / IDF_PORT / config.toml port / USB VID-PID probe
                         (Espressif 303a:*, CP210x, CH340/CH343/CH9102, FTDI; macOS keeps /dev/cu.* only;
                          one → use it, several → prompt, --no-input or no tty → error listing them)
-  connect               flash baud: -b / flash_baud / 460800
-  preflight             image-header chip ID and revision range, image vs flash size
-                        (failure resets back to the old firmware)
-  write                 every image in flasher_args.json (or --app/--bootloader/--partition-table),
-                        padded to 4 bytes, same-MD5 images skipped; no reset after
-monitor::run
-  open port (RTS released before DTR), baud = ESP_CONSOLE_UART_BAUDRATE (run's -b does not apply)
-  reset once
-  loop: serial → espflash ResolvingPrinter (app ELF + ROM ELF) → terminal
-        Ctrl+R reset, Ctrl+C / Ctrl+] quit, port gone → wait for same-named port
+  cmake --build <dir> --target flash | app-flash | bootloader-flash | partition-table-flash
+        ESPPORT=<port> ESPBAUD=<-b / flash_baud / 460800>
+        → run_serial_tool.cmake → python -m esptool --chip <t> -p … -b … <the build's args>
+
+idf monitor [--no-reset]       (no build; the SDK is the project's, or the newest installed outside one)
+  exec python -m esp_idf_monitor, cwd = build/<t>/<p>/project, the arguments of idf.py monitor:
+    -p <port> -b <-b / IDF_MONITOR_BAUD / MONITORBAUD / monitor_baud>
+    --toolchain-prefix <monitor_toolprefix> [--decode-coredumps <ESP_COREDUMP_DECODE>]
+    --target <t> [--revision <min_rev>] [--decode-panic backtrace if RISC-V]
+    <app ELF> <other *.elf under the build dir> [--no-reset]
+    -m "'<idf>' '-C' '<root>' '-t' '<t>' '--profile' '<p>' '-p' '<port>'"
+  outside a project: -p <port> -b <-b or 115200> [--no-reset] only
 ```
 
-- ROM ELF: largest version under `ESP_ROM_ELF_DIR` not above the chip revision (as
-  esp-idf-monitor). Revision comes from the connection, or `ESP_REV_MIN_FULL` when monitor runs alone.
-- `idf flash` alone uses `HardReset`. `idf monitor` alone does not build or install the SDK;
-  `--no-reset` attaches to running firmware; outside a project it works without decoding.
-- Colours stripped when stdout is not a tty or `NO_COLOR` is set (including crossterm's empty `ESC[m`).
-- `erase`: whole chip; `--partition` reads the table from the board (offset from the build's
-  `PARTITION_TABLE_OFFSET`, default 0x8000); `--region` must be 4K-aligned, checked before connecting.
-- `image`: native merge-bin raw, UF2 (what mkuf2.py calls today) and mkdfu. DFU only for
-  esp32s2/s3/p4; PID parsed as hex like mkdfu (P4 "12" is 0x12); honours `ESP_DFU_PART_SIZE`
-  (default 512 KB). esptool's rewrite of bootloader flash params is not ported: with idf.py's
-  arguments it is a no-op.
+- `project_description.json` and `sdkconfig` of the build dir supply the monitor's arguments;
+  an unbuilt profile is an error asking for `idf build`.
+- esp-idf-monitor appends `flash` or `app-flash` to its `-m` command for Ctrl+T Ctrl+F / Ctrl+A;
+  `idf app-flash` is a hidden alias of `idf flash --app` for that.
+- Without a tty, esp-idf-monitor runs non-interactively and exits on SIGINT or SIGTERM.
+- `erase`: `python -m esptool [--chip <t>] -p … -b … erase-flash` (the `erase-flash` target's
+  command), or `erase-region <off> <size>` after checking 4K alignment before connecting.
+  `--partition` runs `parttool.py -p … -b … [--esptool-args before=… after=…]
+  --partition-table-offset <PARTITION_TABLE_OFFSET or 0x8000> erase_partition --partition-name <n>`,
+  which reads the table from the board. Outside a project there is no `--chip`; esptool detects it.
+- `image`: `bin` is `python -m esptool --chip <t> merge-bin -o <out> @flash_args` in the build
+  dir (the `merge-bin` target's command; default output `merged-binary.bin`); `uf2` and `dfu`
+  run the build's targets (mkuf2 via esptool, mkdfu, which reads `ESP_DFU_PART_SIZE`) and copy
+  `uf2.bin` / `dfu.bin` to `-o` if given.
 
 ## Config commands
 

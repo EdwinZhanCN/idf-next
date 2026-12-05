@@ -188,6 +188,22 @@ pub fn installed_versions(home: &Home) -> Vec<(Version, bool)> {
     out
 }
 
+/// The newest complete, supported SDK that has a Python env: what device
+/// commands run upstream tools with outside a project. Never installs.
+pub fn newest_installed(home: &Home) -> Result<Option<Installed>> {
+    for (version, complete) in installed_versions(home).into_iter().rev() {
+        if !complete || !crate::idf_support::supports(&version) {
+            continue;
+        }
+        if let Some(sdk) = Sdk::load(home, &version)?
+            && let Some(python) = sdk.python_envs().into_iter().next()
+        {
+            return Ok(Some(Installed { sdk, python }));
+        }
+    }
+    Ok(None)
+}
+
 // ---------------------------------------------------------------- install ---
 
 /// What to install: exactly what a lock says, or a release resolved now.

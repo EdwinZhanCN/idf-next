@@ -6,7 +6,8 @@ description: Build, configure, flash and monitor ESP-IDF firmware with idf-next,
 # Using idf-next
 
 `idf` drives ESP-IDF from one file, `idf.toml`. It installs the SDK, toolchains and Python
-for itself, generates everything CMake needs under `build/`, and flashes and monitors natively.
+for itself, generates everything CMake needs under `build/`, and runs esptool, esp-idf-monitor
+and the other upstream tools the way `idf.py` does.
 Supports ESP-IDF `>=6.0, <6.1` on macOS arm64, Linux x86_64 and Linux aarch64.
 
 - Every command and option: [references/commands.md](references/commands.md)
@@ -118,9 +119,10 @@ You usually have no terminal, so some commands behave differently. Follow these 
   so `idf` never waits for a prompt.
 - **`idf monitor` and `idf run` never exit on their own** without a terminal. Always bound them:
   `idf flash && timeout 15 idf monitor` (on macOS without coreutils: `perl -e 'alarm 15; exec @ARGV' idf monitor`),
-  or start them in the background and kill them. `monitor` resets the chip on start, so you
-  capture the boot log; `--no-reset` attaches to running firmware. Backtraces are decoded
-  with source lines.
+  or start them in the background and kill them; the monitor exits cleanly on SIGTERM or
+  SIGINT. `monitor` resets the chip on start, so you capture the boot log; `--no-reset`
+  attaches to running firmware. Backtraces are decoded with source lines. The monitor is
+  esp-idf-monitor, so its output and Ctrl+T keys are the same as with `idf.py monitor`.
 - **`idf config menu` needs a terminal.** Use `config set` instead, or ask the user to run it.
 - **`idf erase`** with no options wipes the whole flash, including NVS. Confirm with the user
   first. `--partition <name>` and `--region <offset> <size>` are narrower.
@@ -132,8 +134,11 @@ You usually have no terminal, so some commands behave differently. Follow these 
 ## When something fails
 
 - `idf doctor` first; `-v` shows CMake configure output and the commands run.
-- "chip revision" errors on ESP32-P4 boards before v3: add `ESP32P4_SELECTS_REV_LESS_V3 = true`
-  to `[config]` (the error says so).
+- Flashing fails with a chip revision error on an ESP32-P4 before v3: add
+  `ESP32P4_SELECTS_REV_LESS_V3 = true` to `[config]` (the error's help says so).
+- Device errors (`could not open port`, `Failed to connect`, `A fatal error occurred`) come from
+  esptool or esp-idf-monitor; their usual fixes apply (another program holding the port, boot
+  mode, cable).
 - idf.toml errors point at the line and column; fix exactly what they name.
 - `idf native <idf.py args>` runs upstream idf.py on the same build directory and environment,
   for anything `idf` doesn't cover. Prefer `idf` commands when one exists.

@@ -1,8 +1,8 @@
 # Upgrading upstream
 
-Covers a new ESP-IDF patch release (6.0.x), a new ESP-IDF series (6.1 and later), a new
-espflash, or changed upstream tools (component manager, kconfgen, espefuse, esp-idf-size,
-OpenOCD), and the regression checks that prove nothing broke.
+Covers a new ESP-IDF patch release (6.0.x), a new ESP-IDF series (6.1 and later), changed
+upstream tools (esptool, esp-idf-monitor, component manager, kconfgen, espefuse, esp-idf-size,
+OpenOCD), Rust crate bumps, and the regression checks that prove nothing broke.
 
 idf-next delegates heavily, so most maintenance is keeping up with upstream. This checklist
 assumes the invariants in [design.md](design.md).
@@ -37,7 +37,11 @@ Every place the code knows the series:
   - `kconfig.cmake` arguments that `src/kconfig.rs` copies to run kconfgen directly, and the
     shape of `kconfig_menus.json` / `sdkconfig.json`
   - the menuconfig environment and the `esp_menuconfig` module
-  - `flasher_args.json` and the image header that `src/firmware.rs` reads
+  - how `idf.py` runs the device tools, which `src/commands/device.rs` mirrors: the
+    arguments `tools/idf_py_actions/serial_ext.py` gives esp-idf-monitor (pinned by the
+    `monitor_args_match_idf_py` test), the build targets `flash`, `app-flash`,
+    `bootloader-flash`, `partition-table-flash`, `uf2`, `dfu` and the `merge-bin` command,
+    `run_serial_tool.cmake`'s ESPPORT/ESPBAUD, and `parttool.py`'s arguments
   - `idf_component_manager.prepare_components` arguments and the `dependencies.lock` format (`src/deps.rs`)
   - `project.cmake` as the CMake entry point. If Build System v2 has become the default, stop
     and discuss it with the user before changing anything.
@@ -55,20 +59,11 @@ any compile error:
 | kconfgen | `config/kconfig_menus.json`, `config/sdkconfig.json` | `kconfig.rs` |
 | Kconfig library | internals used by `kconfig_why.py` | `kconfig_why.py` |
 | component manager | `dependencies.lock` via ruamel.yaml, `prepare_components` CLI | `deps.rs` |
-| esp-idf build | `flasher_args.json`, `sdkconfig`, image headers | `firmware.rs` |
+| esp-idf build | `project_description.json` (`target`, `app_elf`, `monitor_baud`, `monitor_toolprefix`, `min_rev`), `sdkconfig`, `flash_args` | `firmware.rs`, `commands/device.rs` |
 | espefuse | "Burn commands" and "Read commands" in `--help` | `tests/efuse_commands.rs` vs `commands/tools.rs` |
 | esp-idf-size | arguments only (output passed through) | `commands/tools.rs` |
 
-## D. espflash
-
-Pinned `=4.7.0` with the `cli` feature only for `ResolvingPrinter`, which has no SemVer
-guarantee. Before bumping:
-
-- Read the changelog for changes to `ResolvingPrinter`, `ResetAfterOperation`, `NoResetNoStub`,
-  connection and reset strategies, and the minimum rustc version (`rust-version` in Cargo.toml).
-- Check that `DeviceInfo::rom()` is still not called. Calling it links 7.7 MB of ROM ELFs.
-  Compare release binary sizes before and after.
-- Run R5 on hardware. Reset timing regressions only show up on a real board.
+## D. Rust crates
 
 Other crates: bump them freely, as long as `cargo fmt --check`,
 `cargo clippy --all-targets -- -D warnings` and `cargo test` pass.
@@ -89,9 +84,16 @@ run them yet (it has no SDK), so run them by hand.
   example that uses `Kconfig.projbuild` with `rsource`. Build each with
   `idf --offline --locked build`. Afterwards the project directory must hold only
   `idf.toml`, `idf.lock`, `src/`, `components/`, `build/` and `compile_commands.json`.
-- **R4 Byte-identical natives**: for one build, compare `idf image --format bin|uf2|dfu`
-  (plus dfu with `ESP_DFU_PART_SIZE=0x10000`) against `idf native merge-bin / uf2 / dfu`.
-  Compare `idf size -- --format json2` against `idf native size --format json2`.
+- **R4 Same calls as idf.py**: for one build,
+  - compare `idf image --format bin|uf2|dfu` (plus dfu with `ESP_DFU_PART_SIZE=0x10000`)
+    byte for byte against `idf native merge-bin / uf2 / dfu`, and `idf size -- --format json2`
+    against `idf native size --format json2`;
+  - with a port that does not exist (`-p /dev/no-such-port`, so nothing is written), compare
+    the `esptool …` line printed by `idf flash`, `idf flash --app` and
+    `idf native -- -p … -b 460800 flash / app-flash`;
+  - compare the arguments in `idf -v monitor -p …` with the `Executing "…idf_monitor.py …"`
+    line of `idf native -- -p … monitor` (equal up to `-m`). Wrap both in a timeout.
+    If they differ because upstream changed, update `monitor_args` and its test.
 - **R5 On hardware** (say which board): `idf run`, trigger a panic and check the backtrace
-  decodes, replug USB while monitoring, `idf erase --partition`, `idf config menu` round-trip,
+  decodes, replug USB while monitoring, Ctrl+T Ctrl+A in the monitor, `idf erase --partition`, `idf config menu` round-trip,
   one registry dependency, `idf efuse summary`, and a `idf debug` session.

@@ -17,12 +17,10 @@ pub mod fsx;
 pub mod home;
 pub mod idf_source;
 pub mod idf_support;
-pub mod image;
 pub mod kconfig;
 pub mod lockfile;
 pub mod logo;
 pub mod manifest;
-pub mod monitor;
 pub mod net;
 pub mod platform;
 pub mod project;
@@ -101,11 +99,20 @@ pub fn run(mut cli: Cli) -> miette::Result<()> {
             },
             serial.baud.or(user.flash_baud),
         ),
+        Command::AppFlash { serial } => commands::device::flash(
+            &ctx()?,
+            g,
+            commands::device::Selection {
+                app: true,
+                ..Default::default()
+            },
+            serial.baud.or(user.flash_baud),
+        ),
         Command::Run { serial } => {
             commands::device::run(&ctx()?, g, serial.baud.or(user.flash_baud))
         }
         Command::Monitor { no_reset, serial } => {
-            commands::device::monitor(g, serial.baud, *no_reset)
+            commands::device::monitor(&ctx()?, g, serial.baud, *no_reset)
         }
         Command::Erase {
             partition,
@@ -118,7 +125,7 @@ pub fn run(mut cli: Cli) -> miette::Result<()> {
                 (None, Some([offset, size])) => EraseWhat::Region(*offset, *size),
                 _ => EraseWhat::All,
             };
-            commands::device::erase(g, what, serial.baud.or(user.flash_baud))
+            commands::device::erase(&ctx()?, g, what, serial.baud.or(user.flash_baud))
         }
         Command::Image { format, output } => {
             commands::device::image(&ctx()?, g, *format, output.as_deref())

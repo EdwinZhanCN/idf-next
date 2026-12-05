@@ -319,7 +319,7 @@ On completion, prints the path, size, and elapsed time of the application image.
 
 ### idf run
 
-Builds, flashes, and then opens the serial monitor.
+Builds, flashes, and then opens the serial monitor: `idf.py flash monitor`.
 
 ```text
 idf run [OPTIONS]
@@ -329,13 +329,12 @@ idf run [OPTIONS]
 | --- | --- |
 | `-b, --baud <BAUD>` | Flash baud rate. Defaults to the user config `flash_baud`, then to 460800. |
 
-- The build is the same as `idf build`, and the flashing is the same as `idf flash`. However, the chip is not reset after flashing. The monitor resets it once after opening the port and setting the baud rate, so the first output is not lost.
-- `-b` affects only flashing. The monitor's baud rate comes from the build's sdkconfig (see `monitor`).
-- The chip revision is the value read when connecting for flashing. It is used to select the ROM ELF.
+- The same as `idf flash` followed by `idf monitor`.
+- `-b` affects only flashing. The monitor's baud rate comes from the build (see `monitor`).
 
 ### idf flash
 
-Builds and flashes.
+Builds and flashes with esptool, as `idf.py flash` does.
 
 ```text
 idf flash [OPTIONS]
@@ -343,21 +342,23 @@ idf flash [OPTIONS]
 
 | Option | Description |
 | --- | --- |
-| `--app` | Flash only the application. |
-| `--bootloader` | Flash only the bootloader. |
-| `--partition-table` | Flash only the partition table. |
+| `--app` | Flash only the application (`idf.py app-flash`). |
+| `--bootloader` | Flash only the bootloader (`idf.py bootloader-flash`). |
+| `--partition-table` | Flash only the partition table (`idf.py partition-table-flash`). |
 | `-b, --baud <BAUD>` | Flash baud rate. Defaults to the user config `flash_baud`, then to 460800. |
 
-- Builds first, then writes all images listed in the build directory's `flasher_args.json` (including otadata and others). The three selection options can be combined. If none is given, all images are written. If the build does not contain a selected image, the command fails with `this build has no <role> image`.
-- Images are written as is. Like esptool, they are padded to a 4-byte boundary with `0xFF`. Images that are already identical on the board are skipped by MD5 comparison.
-- Checks before writing: the chip ID and chip revision range in the image header, and whether the image exceeds the board's flash. If a check fails, the chip is reset to its previous firmware. If the flash size configured in the build is larger than the actual size of the board, only a warning is shown.
-- Resets once after writing.
+- Builds first, then runs the build's `flash` target (or one target per selected image) with
+  the chosen port and baud rate. The esptool command line, its output and its errors are the
+  same as with `idf.py`: every image in the build's `flash_args`, reset into the application
+  when done. The selection options can be combined.
+- On esp32p4, a failure carries a hint about `ESP32P4_SELECTS_REV_LESS_V3`.
 
-> **ESP32-P4 before v3.** If the chip revision does not meet the image requirement, the command fails. Boards with ESP32-P4 before v3 must set `ESP32P4_SELECTS_REV_LESS_V3 = true` in `[config]`, and the error message suggests this.
+> **ESP32-P4 before v3.** IDF builds for P4 v3 unless told otherwise, and esptool refuses that
+> image on an earlier chip. Set `ESP32P4_SELECTS_REV_LESS_V3 = true` in `[config]` for those boards.
 
 ### idf monitor
 
-Serial monitor, with address and stack trace decoding.
+Serial monitor (esp-idf-monitor), with address and stack trace decoding.
 
 ```text
 idf monitor [OPTIONS]
@@ -368,13 +369,20 @@ idf monitor [OPTIONS]
 | `--no-reset` | Do not reset the chip. Attach to the running firmware directly. |
 | `-b, --baud <BAUD>` | Baud rate. |
 
-- Does not build and does not install the SDK. It can be used outside a project, but without decoding.
-- Baud rate: `-b`. Otherwise `ESP_CONSOLE_UART_BAUDRATE` from the sdkconfig of the current target and profile build. Otherwise `ESPTOOLPY_MONITOR_BAUD`. Otherwise 115200. The user config `flash_baud` does not affect the monitor.
-- ELFs used for decoding: the application ELF (from `project_description.json` in the build directory), and the ROM ELFs from `esp-rom-elfs` in the SDK. ROM ELFs are available only when the SDK locked in `idf.lock` is installed. When run on its own, the chip revision is taken from `ESP_REV_MIN_FULL` in the sdkconfig. If the build has no ELF, a warning is shown.
-- By default, the chip is reset after the port is opened.
-- Keys: Ctrl+R resets. Ctrl+C or Ctrl+] exits. Other keys are sent to the board.
-- When the port disappears, prints `<port> disconnected; waiting for it`. When a port with the same name comes back, prints `<port> is back` and continues.
-- If stdout is not a terminal or `NO_COLOR` is set, color sequences are removed.
+- Runs esp-idf-monitor with the arguments `idf.py monitor` gives it: the application ELF and
+  every other ELF of the build, the toolchain prefix, target and chip revision, and panic and
+  core dump decoding from the build's sdkconfig.
+- Does not build. Inside a project the current target and profile must have been built
+  (`idf build`); otherwise it fails and says so.
+- Baud rate: `-b`, else the environment variable `IDF_MONITOR_BAUD` or `MONITORBAUD`, else the
+  console baud rate of the build. The user config `flash_baud` does not affect the monitor.
+- Outside a project it runs with the newest installed SDK, without decoding, at 115200 unless
+  `-b` is given.
+- Keys are esp-idf-monitor's: Ctrl+] exits, Ctrl+T Ctrl+H lists the others (reset, log to
+  file, …). Ctrl+T Ctrl+F and Ctrl+T Ctrl+A rebuild and flash with `idf` (all images or the
+  application only) for the same target, profile and port, then return to the monitor.
+- Without a terminal it runs non-interactively and never exits on its own; SIGINT and SIGTERM
+  stop it cleanly.
 
 ### idf erase
 
@@ -386,15 +394,17 @@ idf erase [OPTIONS]
 
 | Option | Description |
 | --- | --- |
-| `--partition <NAME>` | Erase one partition by name. The partition table is read from the board. Mutually exclusive with `--region`. |
-| `--region <OFFSET> <SIZE>` | Erase `SIZE` bytes at `OFFSET`. Must be a non-zero multiple of 4K, for example `0x9000 24K`. |
+| `--partition <NAME>` | Erase one partition by name, with `parttool.py`. The partition table is read from the board. Mutually exclusive with `--region`. |
+| `--region <OFFSET> <SIZE>` | Erase `SIZE` bytes at `OFFSET` (`esptool erase-region`). Must be a non-zero multiple of 4K, for example `0x9000 24K`. |
 | `-b, --baud <BAUD>` | Baud rate. Defaults to the user config `flash_baud`, then to 460800. |
 
-- With no option, the entire flash is erased.
-- Does not build and does not need the SDK. Inside a project, the connected chip is checked against the project's chip.
-- `OFFSET` and `SIZE` use the same syntax as partition sizes in `idf.toml`: integers, `0x…`, `24K`, `1M`. Alignment is checked before the chip is connected.
-- `--partition` reads the partition table from the board. The offset is `PARTITION_TABLE_OFFSET` from the build sdkconfig, defaulting to `0x8000`. If the board has no valid partition table, or the partition does not exist, the command fails and lists the partitions on the board.
-- Resets into the application after erasing.
+- With no option, the entire flash is erased (`esptool erase-flash`, as `idf.py erase-flash`).
+- Does not build. Inside a project, esptool is told the project's chip and refuses another;
+  outside a project it runs with the newest installed SDK and detects the chip.
+- `OFFSET` and `SIZE` use the same syntax as partition sizes in `idf.toml`: integers, `0x…`,
+  `24K`, `1M`. Alignment is checked before the chip is connected.
+- `--partition` uses the build's `PARTITION_TABLE_OFFSET` (default `0x8000`). If the
+  partition is not on the board, parttool fails.
 
 > **Warning.** Erasing is not reversible. `idf erase` with no option erases the entire flash, including data in NVS.
 
@@ -411,11 +421,14 @@ idf image [OPTIONS]
 | `--format <FORMAT>` | `bin` (default), `uf2`, or `dfu`. |
 | `-o, --output <OUTPUT>` | Output file. |
 
-- Builds first, then merges the images according to `flasher_args.json`.
-- `bin`: equivalent to `esptool merge-bin`. Each image is placed at its own offset, gaps are filled with `0xFF`, and the image is meant to be flashed from address 0x0. The default output is `build/<target>/<profile>/merged-binary.bin`.
-- `uf2`: equivalent to `esptool merge-bin --format uf2`. The default output is `uf2.bin`.
-- `dfu`: equivalent to `tools/mkdfu.py`. Supports only esp32s2, esp32s3, and esp32p4. The block size can be set with the environment variable `ESP_DFU_PART_SIZE`. The default output is `dfu.bin`.
-- The output of all three formats is byte-identical to `idf native merge-bin / uf2 / dfu` (verified by differential testing on an ESP32-P4 build).
+- Builds first, then runs the same upstream command as `idf.py`.
+- `bin`: `esptool merge-bin` over the build's `flash_args` (`idf.py merge-bin`). Gaps are
+  filled with `0xFF`; flash it at 0x0. Default output: `build/<target>/<profile>/merged-binary.bin`.
+- `uf2`: the build's `uf2` target (`idf.py uf2`). Default output: `uf2.bin` in the build directory.
+- `dfu`: the build's `dfu` target (`idf.py dfu`, mkdfu). esp32s2, esp32s3 and esp32p4 only.
+  The block size can be set with the environment variable `ESP_DFU_PART_SIZE`. Default
+  output: `dfu.bin` in the build directory.
+- With `-o`, the file is written (or copied) there instead.
 
 ### idf size
 

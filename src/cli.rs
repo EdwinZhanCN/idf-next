@@ -186,6 +186,12 @@ pub enum Command {
         #[command(flatten)]
         serial: SerialArgs,
     },
+    /// `flash --app`, under the name esp-idf-monitor runs (Ctrl+T Ctrl+A)
+    #[command(name = "app-flash", hide = true)]
+    AppFlash {
+        #[command(flatten)]
+        serial: SerialArgs,
+    },
     /// Serial monitor with backtrace decoding
     Monitor {
         /// Attach without resetting the chip
@@ -349,7 +355,7 @@ mod tests {
     #[test]
     fn help_overview_lists_every_command() {
         let cmd = Cli::command();
-        for sub in cmd.get_subcommands() {
+        for sub in cmd.get_subcommands().filter(|s| !s.is_hide_set()) {
             let name = sub.get_name();
             assert!(
                 HELP_TEMPLATE

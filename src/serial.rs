@@ -1,13 +1,8 @@
-//! Finding the board's serial port and connecting to its ROM loader.
+//! Finding the board's serial port. Talking to it is esptool's and
+//! esp-idf-monitor's job; this only picks which port they get.
 
-use crate::ui;
-use espflash::connection::{Connection, Port, ResetAfterOperation, ResetBeforeOperation};
-use espflash::flasher::Flasher;
-use espflash::target::ProgressCallbacks;
-use indicatif::ProgressBar;
 use miette::{IntoDiagnostic, Result, WrapErr};
-use serialport::{FlowControl, SerialPortType, UsbPortInfo};
-use std::time::Duration;
+use serialport::{SerialPortType, UsbPortInfo};
 
 /// Flash baud rate when `-b` is not given; `idf.py`'s default.
 pub const DEFAULT_FLASH_BAUD: u32 = 460_800;
@@ -34,7 +29,8 @@ pub struct PortChoice {
 }
 
 impl PortChoice {
-    /// Espressif's USB-Serial-JTAG peripheral, which resets differently.
+    /// Espressif's USB-Serial-JTAG peripheral, which has its own OpenOCD
+    /// board file.
     pub fn is_usb_serial_jtag(&self) -> bool {
         self.usb.vid == 0x303a && self.usb.pid == 0x1001
     }
@@ -97,8 +93,8 @@ fn usb_ports() -> Result<Vec<PortChoice>> {
 pub fn select_port(requested: Option<&str>, no_input: bool) -> Result<PortChoice> {
     let ports = usb_ports()?;
     if let Some(name) = requested {
-        // Keep the USB IDs when the port is one we can see; they pick the
-        // reset sequence.
+        // Keep the USB IDs when the port is one we can see; `debug` uses
+        // them to spot the chip's own USB-Serial-JTAG.
         let usb = ports
             .iter()
             .find(|p| p.name == name || p.name == name.replacen("/dev/tty.", "/dev/cu.", 1))
@@ -158,172 +154,5 @@ fn prompt(ports: &[PortChoice]) -> Result<PortChoice> {
     match line.trim().parse::<usize>() {
         Ok(n) if (1..=ports.len()).contains(&n) => Ok(ports[n - 1].clone()),
         _ => Err(miette::miette!("no port selected")),
-    }
-}
-
-/// Open the port the way the monitor wants it: no flow control, the
-/// reset lines released, a short read timeout.
-pub fn open(port: &PortChoice, baud: u32) -> Result<Port> {
-    let mut serial = serialport::new(&port.name, baud)
-        .flow_control(FlowControl::None)
-        .timeout(Duration::from_millis(20))
-        .open_native()
-        .into_diagnostic()
-        .wrap_err_with(|| format!("opening {}", port.name))?;
-    use serialport::SerialPort;
-    // Opening raises both lines. Released lines are "run" for both reset
-    // circuits (UART bridge and USB-Serial-JTAG); RTS goes first, because
-    // RTS high with DTR low is "reset" and would reboot the chip on open.
-    let _ = serial.write_request_to_send(false);
-    let _ = serial.write_data_terminal_ready(false);
-    Ok(serial)
-}
-
-/// Reset the chip into its application: espflash's `reset_after_flash`
-/// sequence (EN low through RTS; on USB-Serial-JTAG, through the
-/// peripheral's own RTS/DTR mapping).
-pub fn hard_reset(serial: &mut Port, port: &PortChoice) -> Result<()> {
-    use serialport::SerialPort;
-    use std::thread::sleep;
-    let ms = |n| Duration::from_millis(n);
-    let r = (|| -> serialport::Result<()> {
-        sleep(ms(100));
-        if port.is_usb_serial_jtag() {
-            serial.write_data_terminal_ready(false)?;
-            sleep(ms(100));
-            serial.write_request_to_send(true)?;
-            serial.write_data_terminal_ready(false)?;
-            serial.write_request_to_send(true)?;
-            sleep(ms(100));
-            serial.write_request_to_send(false)?;
-        } else {
-            serial.write_request_to_send(true)?;
-            sleep(ms(100));
-            serial.write_request_to_send(false)?;
-        }
-        Ok(())
-    })();
-    r.into_diagnostic().wrap_err("resetting the chip")
-}
-
-/// Connect to the ROM loader, load the flasher stub and switch to `baud`.
-/// `after` is what espflash does once a write finishes: reset into the
-/// application, or leave the chip in the stub.
-pub fn connect(
-    port: &PortChoice,
-    chip: Option<espflash::target::Chip>,
-    baud: u32,
-    after: ResetAfterOperation,
-) -> Result<Flasher> {
-    let spinner = ui::spinner(format!("Connecting to {}", port.describe()));
-    let serial = serialport::new(&port.name, 115_200)
-        .flow_control(FlowControl::None)
-        .open_native()
-        .into_diagnostic()
-        .wrap_err_with(|| format!("opening {}", port.name))?;
-    let before = if port.is_usb_serial_jtag() {
-        ResetBeforeOperation::UsbReset
-    } else {
-        ResetBeforeOperation::DefaultReset
-    };
-    let connection = Connection::new(serial, port.usb.clone(), after, before, 115_200);
-    let flasher = Flasher::connect(connection, true, true, true, chip, Some(baud));
-    spinner.finish_and_clear();
-    flasher.map_err(|e| connect_error(e, port))
-}
-
-fn connect_error(e: espflash::Error, port: &PortChoice) -> miette::Report {
-    use espflash::Error as E;
-    match e {
-        E::ChipMismatch(want, found) => miette::miette!(
-            help = format!(
-                "Build for it with `idf -t {found} …`, or set it with `idf target set {found}`."
-            ),
-            "the board on {} is an {found}, but the project targets {want}",
-            port.name
-        ),
-        E::Connection(_) => miette::miette!(
-            help = "Hold BOOT and tap RESET (EN) to enter download mode, then try again. \
-                    Close any other program that has the port open.",
-            "could not talk to the ROM loader on {}: {e}",
-            port.name
-        ),
-        other => miette::miette!("connecting on {}: {other}", port.name),
-    }
-}
-
-/// Our espflash chip for an IDF target name.
-pub fn espflash_chip(target: &str) -> Option<espflash::target::Chip> {
-    target.parse().ok()
-}
-
-/// `major * 100 + minor`, for comparing with image headers.
-pub fn revision(flasher: &mut Flasher) -> Result<Option<u16>> {
-    let info = flasher
-        .device_info()
-        .into_diagnostic()
-        .wrap_err("reading chip information")?;
-    Ok(info
-        .revision
-        .map(|(major, minor)| (major * 100 + minor) as u16))
-}
-
-/// One progress bar per image written. espflash reports progress in
-/// (compressed) chunks, and reports a skipped image with `finish` alone, so
-/// images are labelled in the order they are written.
-pub struct FlashProgress {
-    labels: Vec<(u32, String)>,
-    next: usize,
-    current: Option<String>,
-    bar: Option<ProgressBar>,
-}
-
-impl FlashProgress {
-    /// `(offset, name)` for each image, in write order.
-    pub fn new(labels: Vec<(u32, String)>) -> Self {
-        FlashProgress {
-            labels,
-            next: 0,
-            current: None,
-            bar: None,
-        }
-    }
-
-    fn label_for(&self, addr: Option<u32>) -> String {
-        let found = addr.and_then(|a| self.labels.iter().find(|(o, _)| *o == a));
-        match found.or_else(|| self.labels.get(self.next)) {
-            Some((o, name)) => format!("{name} @ {o:#x}"),
-            None => addr.map(|a| format!("{a:#x}")).unwrap_or_default(),
-        }
-    }
-}
-
-impl ProgressCallbacks for FlashProgress {
-    fn init(&mut self, addr: u32, total: usize) {
-        let label = self.label_for(Some(addr));
-        let bar = ui::bar(total as u64, "Flashing", label.clone());
-        self.current = Some(label);
-        self.bar = Some(bar);
-    }
-
-    fn update(&mut self, current: usize) {
-        if let Some(b) = &self.bar {
-            b.set_position(current as u64);
-        }
-    }
-
-    fn verifying(&mut self) {
-        if let Some(b) = &self.bar {
-            b.set_prefix("Verifying");
-        }
-    }
-
-    fn finish(&mut self, skipped: bool) {
-        if let Some(b) = self.bar.take() {
-            b.finish_and_clear();
-        }
-        let label = self.current.take().unwrap_or_else(|| self.label_for(None));
-        self.next += 1;
-        ui::status(if skipped { "Unchanged" } else { "Flashed" }, label);
     }
 }
