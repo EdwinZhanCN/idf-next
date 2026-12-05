@@ -366,8 +366,8 @@ openocd = "-f board/esp32s3-ftdi.cfg"
 
 ```toml
 [debug]
-# ESP32-P4 before v3: OpenOCD cannot read the flash map
-openocd = "-f board/esp32p4-builtin.cfg -c 'gdb_memory_map disable'"
+# Built-in USB-Serial-JTAG at a lower JTAG clock
+openocd = "-f board/esp32p4-builtin.cfg -c 'adapter speed 5000'"
 ```
 
 The value applies to whatever target is built; after `idf target set` to another chip, update

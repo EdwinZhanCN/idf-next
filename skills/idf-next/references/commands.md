@@ -495,9 +495,9 @@ idf debug [OPTIONS] [ARGS]...
   environment variable `OPENOCD_COMMANDS`, `[debug] openocd` in idf.toml, then the SDK's
   default for the target (`-f board/<chip>-builtin.cfg` on chips with USB-Serial-JTAG,
   `esp32-wrover-kit-3.3v.cfg` on esp32, `esp32s2-kaluga-1.cfg` on esp32s2).
-- Any other adapter (FTDI, ESP-Prog) or board quirk goes in `[debug] openocd`. For example,
-  ESP32-P4 before v3 needs `-c 'gdb_memory_map disable'`: OpenOCD cannot read its flash map,
-  and breakpoints in flash then use hardware breakpoints.
+- Any other adapter (FTDI, ESP-Prog), a different adapter speed, or a board quirk goes in
+  `[debug] openocd`. If GDB's connection is refused because OpenOCD's flash stub faults,
+  `-c 'gdb_memory_map disable'` avoids it (breakpoints in flash then use hardware breakpoints).
 
 ### idf coredump
 

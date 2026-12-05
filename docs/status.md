@@ -22,14 +22,14 @@ Add a line here whenever something is verified for real; say on what.
 | size | `--format json2` identical to `idf native size`. |
 | secure | Offline keygen/sign/verify identical to direct `espsecure`. |
 | efuse | `--virt` summary identical, virtual burn works; real chip: read-only `summary` on P4 only. Never burned a real eFuse. |
-| debug | P4 v1.3 built-in USB-Serial-JTAG with `-f board/esp32p4-builtin.cfg -c 'gdb_memory_map disable'` (then set automatically, now written in `[debug] openocd`); GDB connects, hardware breakpoint at `app_main`. |
+| debug | 2026-12-05, P4 **v1.0** built-in USB-Serial-JTAG, IDF 6.0.3's OpenOCD, no `[debug]`: SDK default `-f board/esp32p4-builtin.cfg`, GDB connects, stops at `app_main`, a software breakpoint in flash (`break crash_here`) hits, no OpenOCD errors, nothing left running after `quit`. `[debug] openocd` with `-c 'adapter speed 5000'` reaches OpenOCD (5000 kHz) and `OPENOCD_COMMANDS` overrides it (3000 kHz). Earlier, on a P4 v1.3, GDB was refused until `-c 'gdb_memory_map disable'` was added (OpenOCD's flash stub faulted at `0x43ff8000`); not rechecked on v1.3, and v1.0 does not need it. |
+| Device commands over USB-Serial-JTAG | 2026-12-05, same P4 v1.0 through its USB-Serial-JTAG (303a:1001): `idf run` flashes, the monitor's reset (`CHIP_USB_UART_RESET`) gives a clean boot, a panic decodes and the reboot after it is followed. |
 
 ## Not verified
 
-- The device commands on a USB-Serial-JTAG board since the switch to esptool (the P4 v1.0
-  board below uses a CH343 bridge), and on any chip other than the P4.
-- `idf debug` since the switch to `[debug] openocd` (no JTAG connection was available).
-- `[debug] openocd` on a real board (2026-12-05: the value reaches OpenOCD, checked with a missing board file).
+- Device commands and `idf debug` on P4 v1.3 / v3 since the switch to esptool,
+  esp-idf-monitor and `[debug] openocd`.
+- FTDI / ESP-Prog debugging through `[debug] openocd`.
 - Any real chip other than the P4 for flash, monitor, debug, efuse.
 - `coredump` on a real dump (only argument assembly checked).
 - Linux hosts beyond CI's `idf --version`.
