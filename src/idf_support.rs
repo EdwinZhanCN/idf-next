@@ -2,7 +2,10 @@
 //!
 //! The tool and the SDK are versioned independently (invariant 3). The range
 //! below is the single place that ties them together: `idf --version`,
-//! manifest validation and (from P1) `idf doctor` all read it.
+//! manifest validation and `idf doctor` all read it. It has no upper bound:
+//! idf takes what it runs from the SDK in use (its idf.py, the commands its
+//! build files hold), so a new series needs no change here. The lower bound
+//! is the oldest release whose layout idf reads.
 
 use semver::{Version, VersionReq};
 use std::sync::LazyLock;
@@ -10,7 +13,7 @@ use std::sync::LazyLock;
 // A macro so the literal can also be spliced into `LONG_VERSION` by `concat!`.
 macro_rules! supported_idf_range {
     () => {
-        ">=6.0.0, <6.1.0"
+        ">=6.0.0"
     };
 }
 
@@ -25,7 +28,7 @@ pub const LONG_VERSION: &str = concat!(
 );
 
 /// The IDF release `idf new` / `idf init` write into a fresh `idf.toml`.
-pub const DEFAULT_IDF: &str = "6.0";
+pub const DEFAULT_IDF: &str = "6.1";
 
 static SUPPORTED: LazyLock<VersionReq> =
     LazyLock::new(|| VersionReq::parse(SUPPORTED_IDF_RANGE).expect("valid built-in range"));
@@ -39,8 +42,8 @@ pub fn supports(version: &Version) -> bool {
 pub fn supports_spec(spec: &IdfSpec) -> bool {
     match spec.patch {
         Some(patch) => supports(&Version::new(spec.major, spec.minor, patch)),
-        // "6.0" means any 6.0.x. The range is closed on minor boundaries, so
-        // checking x.y.0 is enough to cover the whole series.
+        // "6.0" means any 6.0.x. The range's bounds fall on minor releases,
+        // so checking x.y.0 is enough to cover the whole series.
         None => supports(&Version::new(spec.major, spec.minor, 0)),
     }
 }
@@ -146,7 +149,8 @@ mod tests {
         assert!(supports_spec(&"6.0".parse().unwrap()));
         assert!(supports_spec(&"6.0.2".parse().unwrap()));
         assert!(!supports_spec(&"5.4".parse().unwrap()));
-        assert!(!supports_spec(&"6.1".parse().unwrap()));
+        assert!(supports_spec(&"6.1".parse().unwrap()));
+        assert!(supports_spec(&"7.0".parse().unwrap()));
         assert!(supports_spec(&DEFAULT_IDF.parse().unwrap()));
     }
 }

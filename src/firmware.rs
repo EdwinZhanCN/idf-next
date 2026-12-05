@@ -1,10 +1,8 @@
 //! What a finished build left behind for the device commands: values from
-//! `sdkconfig` and the fields of `project_description.json` that idf.py
-//! reads to run the monitor.
+//! `sdkconfig` and the application ELF named in `project_description.json`.
 
 use crate::fsx;
-use miette::{IntoDiagnostic, Result, WrapErr};
-use serde::Deserialize;
+use miette::Result;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -50,32 +48,11 @@ impl Sdkconfig {
     }
 }
 
-/// The fields of IDF's `project_description.json` that `idf.py monitor`
-/// uses.
-#[derive(Debug, Clone, Deserialize)]
-pub struct ProjectDescription {
-    pub target: String,
-    pub app_elf: String,
-    pub monitor_baud: String,
-    pub monitor_toolprefix: String,
-    #[serde(default)]
-    pub min_rev: Option<String>,
-}
-
-impl ProjectDescription {
-    pub fn load(build_dir: &Path) -> Result<ProjectDescription> {
-        let path = build_dir.join("project_description.json");
-        let text = fsx::read_to_string(&path)?;
-        serde_json::from_str(&text)
-            .into_diagnostic()
-            .wrap_err_with(|| format!("reading {}", path.display()))
-    }
-}
-
 /// The application ELF, as `project_description.json` names it.
 pub fn app_elf(build_dir: &Path) -> Option<PathBuf> {
-    let desc = ProjectDescription::load(build_dir).ok()?;
-    Some(build_dir.join(desc.app_elf))
+    let text = std::fs::read_to_string(build_dir.join("project_description.json")).ok()?;
+    let desc: serde_json::Value = serde_json::from_str(&text).ok()?;
+    Some(build_dir.join(desc.get("app_elf")?.as_str()?))
 }
 
 #[cfg(test)]
@@ -95,7 +72,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_project_description() {
+    fn finds_the_app_elf() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("project_description.json"),
@@ -103,9 +80,6 @@ mod tests {
                 "monitor_toolprefix": "riscv32-esp-elf-", "min_rev": "301", "other": 1}"#,
         )
         .unwrap();
-        let d = ProjectDescription::load(dir.path()).unwrap();
-        assert_eq!(d.monitor_toolprefix, "riscv32-esp-elf-");
-        assert_eq!(d.min_rev.as_deref(), Some("301"));
         assert_eq!(app_elf(dir.path()).unwrap(), dir.path().join("hello.elf"));
     }
 }

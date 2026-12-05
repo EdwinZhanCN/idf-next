@@ -23,7 +23,9 @@ build::generate  (each file rewritten only on content change)
     dependencies.lock       seeded from idf.lock in a fresh build dir
   ▼
   defaults changed → rm sdkconfig;  any generated file changed or no build.ninja → reconfigure
-  cmake -G Ninja -S project -B build/<t>/<p> -DPYTHON=<venv python> -DIDF_TARGET=<chip> -DCCACHE_ENABLE=0
+  cmake -G Ninja -B build/<t>/<p> -DPYTHON_DEPS_CHECKED=1 -DPYTHON=<venv python> -DESP_PLATFORM=1
+        -DCCACHE_ENABLE=False -DIDF_TARGET=<chip> build/<t>/<p>/project
+    (idf.py's cache entries, so `idf.py` on this dir never reconfigures)
     (configure output hidden unless it fails or -v)
   ▼
 deps::read_solved → deps::merge → idf.lock [[component]]   (deps.stamp skips unchanged merges)
@@ -46,14 +48,16 @@ named after their directory (the manager finds components by directory name).
 
 `add` without a requirement solves with `*` and writes `^<resolved>`. `remove` prunes locks no
 longer needed. `update [names]` drops those locks (and deps only they pulled in) and re-solves.
-`add`/`update`/`tree` call the manager's `prepare_components` directly, without CMake.
+`add`/`update`/`remove` solve by running CMake configure, which runs the manager the way
+the SDK's `build.cmake` does; `tree` reads the build's `dependencies.lock`.
 Component downloads are cached in `~/.idf-next/components/` (`IDF_COMPONENT_CACHE_PATH`).
-On solve failure the manager's NOTEs, progress dots and no-.git warnings are filtered; `-v` shows all.
+On solve failure only the message of CMake's error (what the manager said) is shown; `-v` shows all.
 
 ## Device commands
 
-Everything that talks to a chip is an upstream tool, run in the SDK environment the way
-`idf.py` runs it (invariant 9). `idf` only picks the port and baud rate.
+Everything that talks to a chip goes through the SDK's own `idf.py`, or (monitor) runs the
+command line `idf.py` builds (invariant 9). `idf` only picks the port and baud rate.
+`idf.py` below is `python <sdk>/tools/idf.py -C build/<t>/<p>/project -B build/<t>/<p>`.
 
 ```text
 idf run = idf flash, then idf monitor (as `idf.py flash monitor`)
@@ -63,43 +67,41 @@ idf flash [--app | --bootloader | --partition-table]
   serial::select_port   -p / IDF_PORT / config.toml port / USB VID-PID probe
                         (Espressif 303a:*, CP210x, CH340/CH343/CH9102, FTDI; macOS keeps /dev/cu.* only;
                          one → use it, several → prompt, --no-input or no tty → error listing them)
-  cmake --build <dir> --target flash | app-flash | bootloader-flash | partition-table-flash
-        ESPPORT=<port> ESPBAUD=<-b / flash_baud / 460800>
-        → run_serial_tool.cmake → python -m esptool --chip <t> -p … -b … <the build's args>
+  idf.py -p <port> -b <-b / 460800> flash | app-flash bootloader-flash partition-table-flash
 
-idf monitor [--no-reset]       (no build; the SDK is the project's, or the newest installed outside one)
-  exec python -m esp_idf_monitor, cwd = build/<t>/<p>/project, the arguments of idf.py monitor:
-    -p <port> -b <-b / IDF_MONITOR_BAUD / MONITORBAUD / monitor_baud>
-    --toolchain-prefix <monitor_toolprefix> [--decode-coredumps <ESP_COREDUMP_DECODE>]
-    --target <t> [--revision <min_rev>] [--decode-panic backtrace if RISC-V]
-    <app ELF> <other *.elf under the build dir> [--no-reset]
-    -m "'<idf>' '-C' '<root>' '-t' '<t>' '--profile' '<p>' '-p' '<port>'"
-  outside a project: -p <port> -b <-b or 115200> [--no-reset] only
+idf monitor [-b] [--no-reset]  (no build; the SDK is the project's, or the newest installed outside one)
+  python idf_py_capture.py <out.json> idf_monitor idf.py -p <port> monitor [-b <baud>] [--no-reset]
+    → the SDK's idf.py builds the monitor's command line (its own rules for baud, ELFs,
+      --decode-panic, --revision, …) and writes it instead of running it
+  exec that command with -m replaced by
+    "'<idf>' '-C' '<root>' '-t' '<t>' '--profile' '<p>' '-p' '<port>'"
+  outside a project: python -m esp_idf_monitor -p <port> -b <-b or 115200> [--no-reset] only
 ```
 
-- `project_description.json` and `sdkconfig` of the build dir supply the monitor's arguments;
-  an unbuilt profile is an error asking for `idf build`.
+- An unbuilt profile (no `project_description.json`) is an error asking for `idf build`.
 - esp-idf-monitor appends `flash` or `app-flash` to its `-m` command for Ctrl+T Ctrl+F / Ctrl+A;
   `idf app-flash` is a hidden alias of `idf flash --app` for that.
 - Without a tty, esp-idf-monitor runs non-interactively and exits on SIGINT or SIGTERM.
-- `erase`: `python -m esptool [--chip <t>] -p … -b … erase-flash` (the `erase-flash` target's
-  command), or `erase-region <off> <size>` after checking 4K alignment before connecting.
+- `erase`: in a project `idf.py -p … -b … erase-flash` (after configuring if needed; esptool
+  gets the build's reset modes); outside one `python -m esptool -p … -b … erase-flash`.
+  A region is `python -m esptool [--chip <t>] -p … -b … erase-region <off> <size>` after
+  checking 4K alignment before connecting.
   `--partition` runs `parttool.py -p … -b … [--esptool-args before=… after=…]
   --partition-table-file <build>/partition_table/partition-table.bin
   --partition-table-offset <PARTITION_TABLE_OFFSET or 0x8000> erase_partition --partition-name <n>`,
   as the `erase-otadata` target runs otatool.py (it passes the source CSV; the binary is what
   was flashed). Unbuilt → error before connecting. Outside a project there is no table file,
   so parttool reads the table from the board, and no `--chip`; esptool detects it.
-- `image`: `bin` is `python -m esptool --chip <t> merge-bin -o <out> @flash_args` in the build
-  dir (the `merge-bin` target's command; default output `merged-binary.bin`); `uf2` and `dfu`
-  run the build's targets (mkuf2 via esptool, mkdfu, which reads `ESP_DFU_PART_SIZE`) and copy
-  `uf2.bin` / `dfu.bin` to `-o` if given.
+- `image`: `bin` is `idf.py merge-bin -o <out>` (default `<build>/merged-binary.bin`); `uf2`
+  and `dfu` are `idf.py uf2` / `idf.py dfu` (mkdfu reads `ESP_DFU_PART_SIZE`), and
+  `uf2.bin` / `dfu.bin` are copied to `-o` if given.
 
 ## Config commands
 
 Menu structure from `config/kconfig_menus.json`, values from `config/sdkconfig.json`. Other
-values come from running kconfgen with `kconfig.cmake`'s arguments, defaults only, no sdkconfig
-(= what a build produces from `idf.toml`). Kconfig's own defaults are cached in
+values come from running kconfgen as the build's `config-report` target does (its command
+read with `ninja -t commands config-report`, saved in `config/kconfgen-command`), defaults only,
+no sdkconfig (= what a build produces from `idf.toml`). Kconfig's own defaults are cached in
 `config/idf-defaults.json`, invalidated when `kconfig_menus.json` changes.
 
 - `get`: choice → selected option name, hex → `0x…`, strings unquoted; inactive bool = false,
@@ -112,10 +114,10 @@ values come from running kconfgen with `kconfig.cmake`'s arguments, defaults onl
   "changed as a consequence", printed as pasteable TOML; lists idf.toml entries equal to the default.
 - `explain`: type, range, menu path, value and its source, default, dependencies with current
   values, prompt condition, select/imply sources, conditional defaults, defining file, help.
-- `menu`: kconfgen writes an sdkconfig into `build/<t>/<p>/menuconfig/`, runs `esp_menuconfig`
-  with IDF's menuconfig environment (deprecation NOTEs suppressed via a `runpy` wrapper), then
-  writes changed settable symbols back to `idf.toml`, deleting entries returned to default
-  when that verifiably changes nothing.
+- `menu`: kconfgen rewrites the build's `sdkconfig` from `idf.toml`, `idf.py menuconfig` edits
+  it, changed settable symbols are written back to `idf.toml` (entries returned to default are
+  deleted when that verifiably changes nothing), and the `sdkconfig` is rewritten from the new
+  `idf.toml`.
 
 ## Thin wrappers (`commands/tools.rs`)
 
@@ -173,6 +175,7 @@ Serialization is deterministic and atomic. `[project] idf` in idf.toml accepts o
 | `PATH` | venv bin, each tool's `export_paths`, `esp-idf/tools`, then the existing PATH |
 | `IDF_TARGET` | chip (build-dir commands) |
 | `IDF_SKIP_CHECK_SUBMODULES` | `1` |
+| `IDF_CCACHE_ENABLE` | `0` (build-dir commands; keeps idf.py's `CCACHE_ENABLE` equal to what configure cached) |
 | `IDF_COMPONENT_MANAGER` | `1` with dependencies, else `0` |
 | `IDF_COMPONENT_CACHE_PATH` | `~/.idf-next/components` |
 

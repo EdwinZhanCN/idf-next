@@ -9,7 +9,7 @@ idf new blink -t esp32s3 && cd blink
 idf run          # build, flash, monitor
 ```
 
-Supports ESP-IDF `>=6.0, <6.1` on macOS arm64 and Linux x86_64/aarch64. Early work in progress.
+Supports ESP-IDF 6.0 and later on macOS arm64 and Linux x86_64/aarch64. Early work in progress.
 
 `idf --help` lists every command; `idf <command> --help` explains one.
 

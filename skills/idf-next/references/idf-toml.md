@@ -92,7 +92,7 @@ Error: idf::invalid_file
    ·       ──┬──
    ·         ╰── unsupported ESP-IDF release
    ╰────
-  help: idf-next 0.2.0 supports ESP-IDF >=6.0.0, <6.1.0
+  help: idf-next 0.2.0 supports ESP-IDF >=6.0.0
 ```
 
 TOML syntax errors, type errors, and missing required keys (such as ``missing field `idf` ``) are reported with the title `invalid idf.toml`. The specific cause is in the label. The messages for each validation rule are listed below.
@@ -125,7 +125,7 @@ Must be `esp32`, followed by zero or more lowercase letters or digits, for examp
 "ESP32S3" is not a chip name; expected one like "esp32s3" (did you mean "esp32s3"?)
 ```
 
-A name that has this form but is not in the known list (`idf target list`) is also accepted. The SDK decides whether it is supported. The known list is the non-preview chips of ESP-IDF v6.0: `esp32`, `esp32s2`, `esp32s3`, `esp32c2`, `esp32c3`, `esp32c5`, `esp32c6`, `esp32c61`, `esp32h2`, `esp32p4`.
+A name that has this form but is not in the known list (`idf target list`) is also accepted. The SDK decides whether it is supported. The known list is the non-preview chips of ESP-IDF v6.1: `esp32`, `esp32s2`, `esp32s3`, `esp32s31`, `esp32c2`, `esp32c3`, `esp32c5`, `esp32c6`, `esp32c61`, `esp32h2`, `esp32p4`.
 
 The command-line option `-t/--target` can override it temporarily. It uses the same validation rules.
 
@@ -142,7 +142,7 @@ A `v` prefix is allowed (`"v6.0.1"`). Semver constraints (`"^6.0"`, `">=6.0"`), 
 expected an ESP-IDF release like "6.0" or "6.0.1", got "^6.0"
 ```
 
-The version must be within the range the tool supports (`>=6.0.0, <6.1.0` for 0.2.0). Otherwise the error `ESP-IDF 5.3 is not supported by this idf-next` is reported, as shown above.
+The version must be within the range the tool supports (`>=6.0.0`: 6.0 and every later release). Otherwise the error `ESP-IDF 5.3 is not supported by this idf-next` is reported, as shown above.
 
 Change this key with `idf sdk use <version>`, not by editing the file. That command installs the SDK and updates the lock at the same time.
 

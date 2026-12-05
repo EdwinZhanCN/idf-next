@@ -38,7 +38,7 @@ The options below are available to all commands. They can be written before or a
 ```bash
 $ idf --version
 idf 0.2.0
-supported ESP-IDF: >=6.0.0, <6.1.0
+supported ESP-IDF: >=6.0.0
 ```
 
 > **--offline does not cover the component manager.** `--offline` restricts the network access of `idf` itself (SDK sources, toolchains, the Python interpreter and packages, and the GitHub API). The ESP-IDF component manager, which is called during the CMake configuration step, does not receive this option. On the first configuration of a new build directory for a project with dependencies, the component manager still needs network access to read registry metadata.
@@ -85,7 +85,7 @@ idf new [OPTIONS] <PATH>
 | `<PATH>` | New project directory. It must not exist. The directory name is the project name. |
 
 - Generates `idf.toml`, `src/main.c`, and `.gitignore` (containing `/build/` and `/compile_commands.json`).
-- The chip is taken from `-t`, and defaults to `esp32`. The `idf` field is written as `"6.0"`.
+- The chip is taken from `-t`, and defaults to `esp32`. The `idf` field is written as `"6.1"`.
 - The directory name must be a valid project name (starts with a letter, and contains only letters, digits, `-`, and `_`). Otherwise the command fails with `` `<name>` cannot be used as a project name ``.
 - If the directory already exists, the command fails with `<PATH> already exists` and suggests using `idf init`.
 - Does not access the network, does not install the SDK, and does not write `idf.lock`. `<PATH>` is resolved relative to the current working directory.
@@ -100,7 +100,7 @@ Generated `idf.toml`:
 [project]
 name = "blink"
 target = "esp32s3"
-idf = "6.0"
+idf = "6.1"
 ```
 
 ### idf init
@@ -134,7 +134,7 @@ idf add [OPTIONS] <SPECS>...
 - For a registry dependency without a requirement, resolution first runs with `*`. Then `^<resolved version>` is written to `idf.toml`. If `@requirement` is given, it is written as is.
 - `--git` and `--path` accept only one dependency name.
 - A path dependency must be named after the component's directory, because the component manager looks up components by directory name. If the names do not match, the command fails and shows the correct form. If the path is inside the project, write it as a path relative to the project root.
-- Resolution is done by the component manager (`idf_component_manager.prepare_components`). CMake is not run. Requires network access.
+- Resolution is done by the component manager, run by the CMake configuration step as the SDK's build runs it. Requires network access.
 - After completion, `build.ninja` is deleted from the build directory. The next build reruns the CMake configuration, so CMake sees the new set of components. `remove` and `update` do the same.
 - With `--locked`, the command fails immediately: `` `idf add` would change idf.toml and idf.lock, but --locked was given ``.
 - Newly added entries have no `targets` or `idf` conditions. For conditional dependencies, edit `idf.toml` manually. See [idf.toml](idf-toml.md).
@@ -208,7 +208,7 @@ Writes `target` to `idf.toml`, preserving the comments and formatting in the fil
 idf target list [OPTIONS]
 ```
 
-Lists the known chips (non-preview chips of ESP-IDF v6.0). When run inside a project, the project's chip is marked `(this project)`.
+Lists the known chips (non-preview chips of ESP-IDF v6.1). When run inside a project, the project's chip is marked `(this project)`.
 
 ```text
 esp32
@@ -295,7 +295,7 @@ idf config menu [OPTIONS]
 Runs the upstream menuconfig and writes the changes back to `idf.toml` when you exit.
 
 - A terminal is required (both stdin and stdout must be terminals). Otherwise the command fails with `menuconfig needs a terminal`.
-- menuconfig edits a sdkconfig generated from `idf.toml`, stored in `build/<target>/<profile>/menuconfig/`. The build's own sdkconfig is not affected.
+- Runs the SDK's `idf.py menuconfig` on the build's sdkconfig, which is regenerated from `idf.toml` before menuconfig starts and again after the changes are written back. Only what reaches `idf.toml` lasts.
 - The write-back rules are the same as for `set`. Entries that were set back to the Kconfig default are removed from the table (after verifying that removing them does not change the result). After writing back, the result is recalculated, and a notice is shown if it does not match the menuconfig result.
 
 ## Build and device
@@ -348,10 +348,10 @@ idf flash [OPTIONS]
 | `--partition-table` | Flash only the partition table (`idf.py partition-table-flash`). |
 | `-b, --baud <BAUD>` | Flash baud rate. Defaults to the user config `flash_baud`, then to 460800. |
 
-- Builds first, then runs the build's `flash` target (or one target per selected image) with
-  the chosen port and baud rate. The esptool command line, its output and its errors are the
-  same as with `idf.py`: every image in the build's `flash_args`, reset into the application
-  when done. The selection options can be combined.
+- Builds first, then runs the SDK's `idf.py flash` (or the selected `*-flash` actions) with
+  the chosen port and baud rate, so its output and errors are idf.py's: every image in the
+  build's `flash_args`, reset into the application when done. The selection options can be
+  combined.
 - On esp32p4, a failure carries a hint about `ESP32P4_SELECTS_REV_LESS_V3`.
 
 > **ESP32-P4 before v3.** IDF builds for P4 v3 unless told otherwise, and esptool refuses that
@@ -370,9 +370,10 @@ idf monitor [OPTIONS]
 | `--no-reset` | Do not reset the chip. Attach to the running firmware directly. |
 | `-b, --baud <BAUD>` | Baud rate. |
 
-- Runs esp-idf-monitor with the arguments `idf.py monitor` gives it: the application ELF and
-  every other ELF of the build, the toolchain prefix, target and chip revision, and panic and
-  core dump decoding from the build's sdkconfig.
+- Runs esp-idf-monitor with the command line the SDK's `idf.py monitor` builds: the
+  application ELF and every other ELF of the build, the toolchain prefix, target and chip
+  revision, and panic and core dump decoding from the build's sdkconfig. Only the rebuild
+  command (Ctrl+T Ctrl+F / Ctrl+A) is `idf` instead of idf.py.
 - Does not build. Inside a project the current target and profile must have been built
   (`idf build`); otherwise it fails and says so.
 - Baud rate: `-b`, else the environment variable `IDF_MONITOR_BAUD` or `MONITORBAUD`, else the
@@ -403,9 +404,11 @@ idf erase [OPTIONS]
 | `--region <OFFSET> <SIZE>` | Erase `SIZE` bytes at `OFFSET` (`esptool erase-region`). Must be a non-zero multiple of 4K, for example `0x9000 24K`. |
 | `-b, --baud <BAUD>` | Baud rate. Defaults to the user config `flash_baud`, then to 460800. |
 
-- With no option, the entire flash is erased (`esptool erase-flash`, as `idf.py erase-flash`).
-- Does not build. Inside a project, esptool is told the project's chip and refuses another;
-  outside a project it runs with the newest installed SDK and detects the chip.
+- With no option, the entire flash is erased: inside a project with the SDK's
+  `idf.py erase-flash`, outside one with `esptool erase-flash`.
+- Does not build (inside a project the build directory is configured if needed). Inside a
+  project, esptool is told the project's chip and refuses another; outside a project it runs
+  with the newest installed SDK and detects the chip.
 - `OFFSET` and `SIZE` use the same syntax as partition sizes in `idf.toml`: integers, `0x…`,
   `24K`, `1M`. Alignment is checked before the chip is connected.
 - `--partition` looks the partition up in the partition table of the current target and
@@ -428,11 +431,11 @@ idf image [OPTIONS]
 | `--format <FORMAT>` | `bin` (default), `uf2`, or `dfu`. |
 | `-o, --output <OUTPUT>` | Output file. |
 
-- Builds first, then runs the same upstream command as `idf.py`.
-- `bin`: `esptool merge-bin` over the build's `flash_args` (`idf.py merge-bin`). Gaps are
+- Builds first, then runs the SDK's `idf.py`.
+- `bin`: `idf.py merge-bin` (esptool merge-bin over the build's `flash_args`). Gaps are
   filled with `0xFF`; flash it at 0x0. Default output: `build/<target>/<profile>/merged-binary.bin`.
-- `uf2`: the build's `uf2` target (`idf.py uf2`). Default output: `uf2.bin` in the build directory.
-- `dfu`: the build's `dfu` target (`idf.py dfu`, mkdfu). esp32s2, esp32s3 and esp32p4 only.
+- `uf2`: `idf.py uf2`. Default output: `uf2.bin` in the build directory.
+- `dfu`: `idf.py dfu` (mkdfu). esp32s2, esp32s3 and esp32p4 only.
   The block size can be set with the environment variable `ESP_DFU_PART_SIZE`. Default
   output: `dfu.bin` in the build directory.
 - With `-o`, the file is written (or copied) there instead.
@@ -588,7 +591,7 @@ idf sdk install [OPTIONS] [VERSION]
 
 - With a version: resolves the latest matching stable release (through the GitHub API; under `--offline`, it is looked up among the installed SDKs), and installs it. Does not write `idf.lock`.
 - Without a version: requires a project. Installs exactly the version in `idf.lock`. If there is no lock, or the lock does not match `idf.toml`, resolves the latest version, installs it, and writes the lock.
-- If the version is outside the supported range, the command fails. For example: `ESP-IDF 5.4 is not supported by idf-next 0.2.0; supported: >=6.0.0, <6.1.0`.
+- If the version is outside the supported range, the command fails. For example: `ESP-IDF 5.4 is not supported by idf-next 0.2.0; supported: >=6.0.0`.
 - Parts that are already installed are not installed again. While installing, the file lock `~/.idf-next/.lock` is held, and another `idf` process waits for it.
 
 ```bash

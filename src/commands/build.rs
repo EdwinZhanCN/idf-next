@@ -206,15 +206,8 @@ pub fn clean(global: &GlobalArgs, all: bool) -> Result<()> {
 pub fn native(ctx: &Ctx, global: &GlobalArgs, args: &[String]) -> Result<()> {
     let p = prepare(ctx, global, "native")?;
     build::generate(&p.project, &p.layout)?;
-    let b = p.build();
-    let mut cmd = std::process::Command::new(p.installed.python.python());
-    b.env().apply(&mut cmd);
-    cmd.arg(p.installed.sdk.idf_path().join("tools/idf.py"))
-        .arg("-C")
-        .arg(p.layout.project_dir())
-        .arg("-B")
-        .arg(p.layout.dir())
-        .args(args);
+    let mut cmd = p.build().idf_py();
+    cmd.args(args);
     ui::detail("Running", format!("{cmd:?}"));
     let status = cmd.status().into_diagnostic().wrap_err("running idf.py")?;
     if !status.success() {

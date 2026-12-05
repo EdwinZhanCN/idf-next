@@ -1,13 +1,13 @@
-//! `idf flash`, `run`, `monitor`, `erase` and `image`, done the way idf.py
-//! does them. Flashing and image export run the build's own CMake targets
-//! (`flash`, `app-flash`, `uf2`, `dfu`, …), which call esptool and friends
-//! with the arguments the build system chose; the monitor is esp-idf-monitor
-//! with the arguments `idf.py monitor` passes. idf never talks to the chip
-//! itself: it only picks the port and the baud rate.
+//! `idf flash`, `run`, `monitor`, `erase` and `image`, through the SDK's own
+//! `idf.py` wherever it has the command (`flash`, `app-flash`, `erase-flash`,
+//! `merge-bin`, `uf2`, `dfu`), so they always match the SDK in use. The
+//! monitor's command line also comes from idf.py (see `idf_py_capture.py`);
+//! idf then runs it itself. idf never talks to the chip itself: it only picks
+//! the port and the baud rate.
 
 use crate::cli::{GlobalArgs, ImageFormat};
 use crate::commands::build::{Prepared, build as build_project, prepare};
-use crate::firmware::{ProjectDescription, Sdkconfig};
+use crate::firmware::Sdkconfig;
 use crate::manifest::ByteSize;
 use crate::project::Project;
 use crate::sdk::{Ctx, Environment, Installed};
@@ -26,7 +26,7 @@ pub struct Selection {
 }
 
 impl Selection {
-    /// The build targets `idf.py` runs for this selection.
+    /// The `idf.py` actions for this selection.
     fn targets(&self) -> Vec<&'static str> {
         let picked: Vec<&str> = [
             (self.app, "app-flash"),
@@ -65,19 +65,10 @@ pub fn run(ctx: &Ctx, global: &GlobalArgs, baud: Option<u32>) -> Result<()> {
 fn flash_built(p: &Prepared, port: &PortChoice, sel: Selection, baud: Option<u32>) -> Result<()> {
     let baud = baud.unwrap_or(serial::DEFAULT_FLASH_BAUD);
     ui::status("Flashing", format!("{} at {baud} baud", port.describe()));
-    for target in sel.targets() {
-        // What `idf.py flash` does: run the build's target with the port and
-        // baud rate in ESPPORT and ESPBAUD, which run_serial_tool.cmake
-        // hands to esptool.
-        let mut cmd = p.build().tool("cmake")?;
-        cmd.arg("--build")
-            .arg(p.layout.dir())
-            .arg("--target")
-            .arg(target)
-            .env("ESPPORT", &port.name)
-            .env("ESPBAUD", baud.to_string());
-        run_tool(cmd, target, "esptool").map_err(|e| flash_hint(p, e))?;
-    }
+    let mut cmd = p.build().idf_py();
+    cmd.args(["-p", &port.name, "-b", &baud.to_string()])
+        .args(sel.targets());
+    run_tool(cmd, "idf.py flash", "esptool").map_err(|e| flash_hint(p, e))?;
     crate::json::set_data(&serde_json::json!({
         "port": port.name,
         "baud": baud,
@@ -130,7 +121,8 @@ pub fn monitor(ctx: &Ctx, global: &GlobalArgs, baud: Option<u32>, no_reset: bool
     hand_over(cmd)
 }
 
-/// `idf.py monitor`, argument for argument (see `serial_ext.py`).
+/// esp-idf-monitor with the command line `idf.py monitor` builds for this
+/// project, but `idf` instead of idf.py as the command it rebuilds with.
 fn monitor_project(
     p: &Prepared,
     global: &GlobalArgs,
@@ -138,113 +130,64 @@ fn monitor_project(
     baud: Option<u32>,
     no_reset: bool,
 ) -> Result<()> {
-    let dir = p.layout.dir();
-    let desc = ProjectDescription::load(&dir).map_err(|_| {
-        miette::miette!(
+    if !p.layout.dir().join("project_description.json").is_file() {
+        return Err(miette::miette!(
             help = "Run `idf build` first.",
             "this project has not been built for {} ({})",
             p.layout.target,
             p.layout.profile
-        )
-    })?;
-    let config = Sdkconfig::load(&p.layout.sdkconfig()).unwrap_or_default();
-    let baud = [
-        baud.map(|b| b.to_string()),
-        std::env::var("IDF_MONITOR_BAUD").ok(),
-        std::env::var("MONITORBAUD").ok(),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|b| !b.is_empty());
-    let args = monitor_args(&MonitorArgs {
-        desc: &desc,
-        config: &config,
-        port: &port.name,
-        baud,
-        elfs: elfs(&dir, &dir.join(&desc.app_elf)),
-        no_reset,
-        rerun: rerun_command(p, global, port),
-    });
-
+        ));
+    }
+    let b = p.build();
+    let tmp = tempfile::tempdir().into_diagnostic()?;
+    let script = tmp.path().join("idf_py_capture.py");
+    let output = tmp.path().join("monitor.json");
+    fsx::write(&script, include_str!("../idf_py_capture.py"))?;
     let mut cmd = Command::new(p.installed.python.python());
-    p.build().env().apply(&mut cmd);
-    cmd.current_dir(p.layout.project_dir())
-        .arg("-m")
-        .arg("esp_idf_monitor")
+    b.env().apply(&mut cmd);
+    cmd.arg(&script)
+        .arg(&output)
+        .arg("idf_monitor")
+        .args(b.idf_py_args())
+        .args(["-p", &port.name, "monitor"]);
+    if let Some(baud) = baud {
+        cmd.args(["-b", &baud.to_string()]);
+    }
+    if no_reset {
+        cmd.arg("--no-reset");
+    }
+    crate::build::run_captured(cmd, "idf.py monitor", "idf.py")?;
+    let captured: Captured = serde_json::from_str(&fsx::read_to_string(&output)?)
+        .into_diagnostic()
+        .wrap_err("reading the monitor command idf.py chose")?;
+    let args = with_rerun(captured.args, &rerun_command(p, global, port));
+    let (program, args) = args
+        .split_first()
+        .ok_or_else(|| miette::miette!("idf.py chose an empty monitor command"))?;
+    let mut cmd = Command::new(program);
+    b.env().apply(&mut cmd);
+    cmd.current_dir(&captured.cwd)
+        .envs(&captured.env)
         .args(args);
     hand_over(cmd)
 }
 
-struct MonitorArgs<'a> {
-    desc: &'a ProjectDescription,
-    config: &'a Sdkconfig,
-    port: &'a str,
-    /// `-b`, IDF_MONITOR_BAUD or MONITORBAUD; else the console's.
-    baud: Option<String>,
-    elfs: Vec<String>,
-    no_reset: bool,
-    rerun: String,
+/// A tool's command line as `idf_py_capture.py` writes it.
+#[derive(serde::Deserialize)]
+struct Captured {
+    args: Vec<String>,
+    cwd: PathBuf,
+    #[serde(default)]
+    env: std::collections::BTreeMap<String, String>,
 }
 
-/// The arguments `idf.py monitor` gives esp-idf-monitor, in its order
-/// (`serial_ext.py`, `monitor()`).
-fn monitor_args(a: &MonitorArgs) -> Vec<String> {
-    let mut args: Vec<String> = vec![
-        "-p".into(),
-        a.port.into(),
-        "-b".into(),
-        a.baud
-            .clone()
-            .unwrap_or_else(|| a.desc.monitor_baud.clone()),
-        "--toolchain-prefix".into(),
-        a.desc.monitor_toolprefix.clone(),
-    ];
-    if let Some(v) = a.config.get("ESP_COREDUMP_DECODE") {
-        args.extend(["--decode-coredumps".into(), v.into()]);
+/// `args` with the value of `-m` (what the monitor runs to rebuild) replaced.
+fn with_rerun(mut args: Vec<String>, rerun: &str) -> Vec<String> {
+    match args.iter().position(|a| a == "-m") {
+        Some(i) if i + 1 < args.len() => args[i + 1] = rerun.to_owned(),
+        _ => args.extend(["-m".to_owned(), rerun.to_owned()]),
     }
-    args.extend(["--target".into(), a.desc.target.clone()]);
-    if let Some(rev) = a.desc.min_rev.as_ref().filter(|r| !r.is_empty()) {
-        args.extend(["--revision".into(), rev.clone()]);
-    }
-    if a.config
-        .get("IDF_TARGET_ARCH_RISCV")
-        .is_some_and(|v| !v.is_empty())
-    {
-        args.extend(["--decode-panic".into(), "backtrace".into()]);
-    }
-    args.extend(a.elfs.iter().cloned());
-    if a.no_reset {
-        args.push("--no-reset".into());
-    }
-    args.extend(["-m".into(), a.rerun.clone()]);
     args
-}
-
-/// Every ELF in the build directory, the application's first, as
-/// `idf.py monitor` passes them.
-fn elfs(dir: &Path, app: &Path) -> Vec<String> {
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for e in entries.flatten() {
-            let Ok(kind) = e.file_type() else { continue };
-            let path = e.path();
-            if kind.is_dir() {
-                walk(&path, out);
-            } else if path.extension().is_some_and(|x| x == "elf") {
-                out.push(path);
-            }
-        }
-    }
-    let mut found = Vec::new();
-    walk(dir, &mut found);
-    found.sort();
-    if let Some(i) = found.iter().position(|f| f == app) {
-        let app = found.remove(i);
-        found.insert(0, app);
-    }
-    found.iter().map(|p| p.display().to_string()).collect()
 }
 
 /// What esp-idf-monitor runs, plus ` flash` or ` app-flash`, when asked to
@@ -293,6 +236,9 @@ pub fn erase(ctx: &Ctx, global: &GlobalArgs, what: EraseWhat, baud: Option<u32>)
         check_region(offset.0, size.0)?;
     }
     let tools = Tools::load(ctx, global, "erase")?;
+    if let (EraseWhat::All, Tools::Project(p)) = (&what, &tools) {
+        return erase_project(p, global, baud);
+    }
     let table_file = match &what {
         EraseWhat::Partition(_) => tools.partition_table()?,
         _ => None,
@@ -394,6 +340,20 @@ fn check_region(offset: u64, size: u64) -> Result<()> {
     Ok(())
 }
 
+/// `idf.py erase-flash`, which takes esptool's reset modes from the build.
+fn erase_project(p: &Prepared, global: &GlobalArgs, baud: Option<u32>) -> Result<()> {
+    let generated = crate::build::generate(&p.project, &p.layout)?;
+    p.build().configure(&generated)?;
+    let port = serial::select_port(global.port.as_deref(), global.no_input)?;
+    let baud = baud.unwrap_or(serial::DEFAULT_FLASH_BAUD).to_string();
+    ui::status("Erasing", "the entire flash");
+    let mut cmd = p.build().idf_py();
+    cmd.args(["-p", &port.name, "-b", &baud, "erase-flash"]);
+    run_tool(cmd, "idf.py erase-flash", "esptool")?;
+    crate::json::set_data(&serde_json::json!({"port": port.name, "what": "all"}));
+    Ok(())
+}
+
 // ----------------------------------------------------------------- image ---
 
 pub fn image(
@@ -414,19 +374,10 @@ pub fn image(
     }
     let written = match format {
         ImageFormat::Bin => {
-            // The build's `merge-bin` target runs exactly this, through
-            // run_serial_tool.cmake, which would also print notes about
-            // ports and baud rates that merging never uses.
             let file = out.clone().unwrap_or_else(|| dir.join("merged-binary.bin"));
-            let mut cmd = Command::new(p.installed.python.python());
-            p.build().env().apply(&mut cmd);
-            cmd.current_dir(&dir)
-                .args(["-m", "esptool", "--chip", p.layout.target.as_str()])
-                .arg("merge-bin")
-                .arg("-o")
-                .arg(&file)
-                .arg(format!("@{}", dir.join("flash_args").display()));
-            run_tool(cmd, "esptool merge-bin", "esptool")?;
+            let mut cmd = p.build().idf_py();
+            cmd.arg("merge-bin").arg("-o").arg(&file);
+            run_tool(cmd, "idf.py merge-bin", "esptool")?;
             file
         }
         ImageFormat::Uf2 | ImageFormat::Dfu => {
@@ -434,9 +385,10 @@ pub fn image(
                 ImageFormat::Uf2 => ("uf2", "uf2.bin"),
                 _ => ("dfu", "dfu.bin"),
             };
-            let mut cmd = p.build().tool("cmake")?;
-            cmd.arg("--build").arg(&dir).arg("--target").arg(target);
-            run_tool(cmd, target, if target == "dfu" { "mkdfu" } else { "mkuf2" })?;
+            let mut cmd = p.build().idf_py();
+            cmd.arg(target);
+            let what = format!("idf.py {target}");
+            run_tool(cmd, &what, if target == "dfu" { "mkdfu" } else { "mkuf2" })?;
             let built = dir.join(name);
             match &out {
                 Some(o) => {
@@ -534,7 +486,7 @@ impl Tools {
 fn installed_sdk(ctx: &Ctx) -> Result<Installed> {
     crate::sdk::newest_installed(&ctx.home)?.ok_or_else(|| {
         miette::miette!(
-            help = "Run it inside a project, or install an SDK with `idf sdk install 6.0`.",
+            help = "Run it inside a project, or install an SDK with `idf sdk install 6.1`.",
             "outside a project this runs the tools of an installed SDK, and none is installed"
         )
     })
@@ -600,48 +552,19 @@ mod tests {
         assert!(check_region(0xFFFF_F000, 0x2000).is_err());
     }
 
-    /// What `idf.py monitor` ran for the esp32p4 hello project (IDF 6.0.3).
     #[test]
-    fn monitor_args_match_idf_py() {
-        let desc: ProjectDescription = serde_json::from_str(
-            r#"{"target": "esp32p4", "app_elf": "hello.elf", "monitor_baud": "115200",
-                "monitor_toolprefix": "riscv32-esp-elf-", "min_rev": "301"}"#,
-        )
-        .unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let sdkconfig = dir.path().join("sdkconfig");
-        std::fs::write(&sdkconfig, "CONFIG_IDF_TARGET_ARCH_RISCV=y\n").unwrap();
-        let config = Sdkconfig::load(&sdkconfig).unwrap();
-        let mut a = MonitorArgs {
-            desc: &desc,
-            config: &config,
-            port: "/dev/ttyACM0",
-            baud: None,
-            elfs: vec!["b/hello.elf".into(), "b/bootloader/bootloader.elf".into()],
-            no_reset: false,
-            rerun: "'idf'".into(),
-        };
-        let expected = "-p /dev/ttyACM0 -b 115200 --toolchain-prefix riscv32-esp-elf- \
-                        --target esp32p4 --revision 301 --decode-panic backtrace \
-                        b/hello.elf b/bootloader/bootloader.elf -m 'idf'";
-        assert_eq!(monitor_args(&a).join(" "), expected);
-
-        a.baud = Some("921600".into());
-        a.no_reset = true;
-        let got = monitor_args(&a).join(" ");
-        assert!(got.starts_with("-p /dev/ttyACM0 -b 921600 "), "{got}");
-        assert!(got.ends_with("bootloader.elf --no-reset -m 'idf'"), "{got}");
-    }
-
-    #[test]
-    fn app_elf_comes_first() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join("bootloader")).unwrap();
-        for f in ["bootloader/bootloader.elf", "hello.elf"] {
-            std::fs::write(dir.path().join(f), "").unwrap();
-        }
-        let got = elfs(dir.path(), &dir.path().join("hello.elf"));
-        assert!(got[0].ends_with("hello.elf"));
-        assert!(got[1].ends_with("bootloader.elf"));
+    fn rerun_replaces_idf_py() {
+        let args = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            with_rerun(
+                args(&["py", "mon", "-p", "x", "-m", "'py' 'idf.py'", "--no-reset"]),
+                "'idf'"
+            ),
+            args(&["py", "mon", "-p", "x", "-m", "'idf'", "--no-reset"])
+        );
+        assert_eq!(
+            with_rerun(args(&["py"]), "'idf'"),
+            args(&["py", "-m", "'idf'"])
+        );
     }
 }

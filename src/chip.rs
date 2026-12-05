@@ -4,13 +4,12 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::fmt;
 use std::str::FromStr;
 
-/// Targets ESP-IDF v6.0 supports as non-preview. Used for `idf target list`
-/// and for "did you mean" hints. Which of these idf-next tests by default is
-/// still an open question in the plan, so names outside this list that look
-/// like a chip are accepted and left for the SDK to judge.
+/// Targets ESP-IDF supports as non-preview (v6.1's list). Used for
+/// `idf target list` and for "did you mean" hints only: names outside this
+/// list that look like a chip are accepted and left for the SDK to judge.
 pub const KNOWN_CHIPS: &[&str] = &[
-    "esp32", "esp32s2", "esp32s3", "esp32c2", "esp32c3", "esp32c5", "esp32c6", "esp32c61",
-    "esp32h2", "esp32p4",
+    "esp32", "esp32s2", "esp32s3", "esp32s31", "esp32c2", "esp32c3", "esp32c5", "esp32c6",
+    "esp32c61", "esp32h2", "esp32p4",
 ];
 
 /// A chip name such as `esp32s3`.

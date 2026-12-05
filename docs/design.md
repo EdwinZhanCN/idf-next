@@ -7,7 +7,8 @@ What idf-next owns: the project model (idf.toml → a generated CMake project), 
 managed SDK, toolchains and Python venv, and the configuration UX. What it does not own: anything
 that talks to a chip or reads firmware. Flashing, monitoring, erasing, image formats, size,
 coredump, efuse and debugging are upstream's (esptool, esp-idf-monitor, parttool, mkuf2, mkdfu,
-esp-idf-size, …), called the way `idf.py` calls them, in a venv the user never sees.
+esp-idf-size, …), run through the SDK's own `idf.py` wherever it has the command, in a venv
+the user never sees.
 
 These docs hold what the code alone does not tell you: the invariants, the reasons behind
 non-obvious choices, and how things were verified. The code is the source of truth for
@@ -30,7 +31,8 @@ No change may break these. If a change seems to need it, stop and ask the user.
    Python venv (plus OpenOCD and GDB for debug), all installed by `idf sdk install` into the
    global cache. Never rely on a system CMake or Ninja.
 3. **Tool and SDK are decoupled.** idf-next has its own semver; the supported IDF range lives in
-   `src/idf_support.rs`. Python dependencies belong to the SDK, not to the wheel.
+   `src/idf_support.rs` and has no upper bound (invariant 9 is what makes that hold). Python
+   dependencies belong to the SDK, not to the wheel.
 4. **Python is invisible.** No activation, no `export.sh`. Each command sets up its own environment.
 5. **Native vs delegated** (below). `idf native` always passes straight through to `idf.py`.
 6. **No SDK patches.** IDF's CMake framework and build-time scripts run unchanged. Writing
@@ -39,22 +41,28 @@ No change may break these. If a change seems to need it, stop and ask the user.
    and resolution digest, and components. It is independent of the tool's version. Upgrading is
    an explicit action (`sdk use`, `update`). There is deliberately no global `--idf-version`.
 8. **Artifacts stay in `build/`;** SDK, toolchains and venvs stay in `~/.idf-next/`.
-9. **Upstream calls equal idf.py's.** Where `idf.py` runs an upstream tool or a build target,
-   `idf` runs the same one with the same arguments and environment (bar the port/baud it
-   picked and the `-m` command handed to the monitor), proven without hardware by comparing
-   with `idf native` (R4) or by a unit test pinned to what `idf.py` ran. Anything `idf` does
-   natively instead must produce byte-identical output.
+9. **Upstream calls come from the SDK in use, never from a copy.** Where `idf.py` has the
+   command, `idf` runs the SDK's own `idf.py` on the generated project. Where `idf` runs a tool
+   itself, it takes the command line from the SDK at run time: kconfgen's from the build's
+   `config-report` target (`ninja -t commands`), the monitor's from `idf.py monitor`
+   (`idf_py_capture.py`), the component manager's by letting CMake configure run it. No
+   argument list of one IDF release is written into the code, so a new IDF series needs no
+   change, and when the SDK changes shape idf fails loudly instead of diverging silently.
 
 ## Native or delegated
 
 - **Native**: what `idf.py` and IDF have no equivalent for, or do slowly: SDK/toolchain
   install, the idf.toml → CMake project generation, build orchestration, `config`'s fast path,
   serial port selection by USB VID/PID.
-- **Delegated**: everything else, and always anything that touches a chip: flash, run and
-  `app-flash` (the build's `flash`/`*-flash` targets, so esptool gets the build's arguments),
-  monitor (esp-idf-monitor), erase (esptool, parttool), image (esptool merge-bin, the `uf2`/`dfu`
-  targets), Kconfig evaluation (kconfgen), menuconfig, ldgen, component manager, size,
-  coredump, efuse, secure, debug.
+- **Delegated to idf.py**: flash, run and `app-flash` (`idf.py flash`/`*-flash`), erase of the
+  whole chip in a project (`erase-flash`), image (`merge-bin`, `uf2`, `dfu`), `config menu`
+  (`menuconfig`), debug (`openocd gdb`), and `idf native`.
+- **Delegated with the SDK's command line**: monitor (esp-idf-monitor, arguments from
+  `idf.py monitor`), Kconfig evaluation (kconfgen, the `config-report` target's command),
+  component manager (CMake configure).
+- **Delegated as plain tools** (separately versioned, no IDF-internal arguments): size, coredump,
+  efuse, secure (`python -m <tool>`); erase of a region or partition and erase outside a project
+  (esptool, parttool), which idf.py has no command for.
 - **Delegation is a thin wrapper**: fill in arguments `idf` already knows (chip, port, ELF,
   map, build dirs), pass output through, return the exit code. Never parse human-readable
   upstream output; when structured data is needed use the tool's JSON (kconfgen `json` /
@@ -76,22 +84,24 @@ Each `src/` file is one module; `//!` headers say more.
 | Project files | `manifest.rs` (idf.toml), `lockfile.rs` (idf.lock), `project.rs` (discovery, toml_edit edits validated before write), `diagnostic.rs`, `chip.rs`, `idf_support.rs`, `user_config.rs` |
 | SDK & env | `home.rs`, `platform.rs`, `sdk.rs`, `idf_source.rs`, `tools_json.rs`, `python.rs`, `net.rs`, `archive.rs`, `fsx.rs` |
 | Build & config | `build.rs` (idf.toml → CMake project), `deps.rs` (component manager glue), `kconfig.rs` + embedded `kconfig_why.py` |
-| Device | `commands/device.rs` (flash, run, monitor, erase, image: upstream invocations), `serial.rs` (port selection), `firmware.rs` (sdkconfig, project_description.json) |
+| Device | `commands/device.rs` (flash, run, monitor, erase, image: idf.py and upstream invocations) + embedded `idf_py_capture.py`, `serial.rs` (port selection), `firmware.rs` (sdkconfig, app ELF) |
 
 ## Decisions that look wrong but are not
 
 Read before "simplifying" any of these.
 
-- **`flash` runs CMake targets, not esptool.** `idf.py flash` is `ESPPORT=… ESPBAUD=… ninja
-  flash`; the target's arguments (offsets, flash mode, `--before`/`--after`, encryption) come
-  from the build. Calling esptool directly would mean re-deriving them.
-- **`image --format bin` calls esptool directly** with `@flash_args`, the same command the
-  `merge-bin` target runs: the target goes through `run_serial_tool.cmake`, which prints notes
-  about unset ports and baud rates that merging never uses.
-- **`monitor` execs esp-idf-monitor** (on Unix) instead of waiting for it: Ctrl+C and a
-  `timeout`'s SIGTERM go straight to the monitor, which exits cleanly on both, and no orphan
-  keeps the port open. Its `-m` is `idf -C <root> -t <target> --profile <p> -p <port>`, so
-  Ctrl+T Ctrl+F / Ctrl+A rebuild with idf; the hidden `idf app-flash` exists for the latter.
+- **`build` drives CMake and Ninja itself, not `idf.py build`.** That interface is stable across
+  IDF releases, and idf needs Ninja's output for progress and `--json`. Configure passes the
+  cache entries idf.py passes (`PYTHON_DEPS_CHECKED`, `ESP_PLATFORM`, `CCACHE_ENABLE=False`,
+  with `IDF_CCACHE_ENABLE=0` pinned in the environment), so idf.py run afterwards on the same
+  build directory finds nothing to reconfigure.
+- **`monitor` is not `idf.py monitor`, but takes its command line from it.**
+  `idf_py_capture.py` runs the SDK's idf.py with `RunTool` patched to write the monitor's
+  command line instead of starting it; idf then replaces `-m` and execs the monitor (on Unix).
+  Exec: Ctrl+C and a `timeout`'s SIGTERM go straight to the monitor, which exits cleanly on
+  both, and no idf.py parent is left holding the port. `-m` is
+  `idf -C <root> -t <target> --profile <p> -p <port>`, so Ctrl+T Ctrl+F / Ctrl+A rebuild from
+  `idf.toml`; the hidden `idf app-flash` exists for the latter.
 - **`erase --partition` uses the build's partition table,** as IDF's own `erase-otadata` target
   does, not the one on the board: reading it needs esptool `read-flash`, which fails at 460800
   on some bridges (P4 v1.0 + CH343) where writing works. The cost: if the board holds another
@@ -122,8 +132,14 @@ Read before "simplifying" any of these.
   `IDF_TOOLS_PATH`/`IDF_PYTHON_ENV_PATH` point at it so IDF's own
   `check-python-dependencies` passes unchanged.
 - **`config` avoids CMake** when only defaults or the partition table changed: kconfgen is run
-  directly with `kconfig.cmake`'s arguments (~0.3 s vs ~3 s), and `build.ninja` is deleted so
-  the next build reconfigures fully.
+  directly (~0.3 s vs ~3 s) with the command of the build's `config-report` target, minus its
+  `--config`/`--defaults`/`--output`, and `build.ninja` is deleted so the next build
+  reconfigures fully. That command is saved in `config/kconfgen-command` for when
+  `build.ninja` is gone.
+- **`config menu` runs `idf.py menuconfig` on the build's own `sdkconfig`,** started over from
+  `idf.toml` before and put back from it afterwards, so only what reaches `idf.toml` lasts.
+- **Dependencies are solved by CMake configure,** not by calling `prepare_components`: IDF's
+  `build.cmake` knows the manager's interface version and arguments for its release.
 - **`kconfig_why.py` exists** because `kconfig_menus.json` lacks prompt `if` conditions,
   select/imply sources and conditional defaults. It is only run to explain.
 - **eFuse gate**: on real chips, burn subcommands require typing `burn` at a terminal and

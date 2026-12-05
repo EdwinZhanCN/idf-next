@@ -391,80 +391,29 @@ pub fn merge(lock: &mut Lockfile, m: &Manifest, solved: &[LockedComponent]) -> b
 
 // ------------------------------------------------------------- the manager ---
 
-/// Run the manager's dependency step on its own (what CMake does at
-/// configure time): solve, download, write `dependencies.lock`.
+/// Solve, download and write `dependencies.lock` by configuring the build:
+/// IDF's CMake runs the manager with the arguments of the SDK in use.
 pub fn solve(b: &Build) -> Result<Option<Solved>> {
-    let pdir = b.layout.project_dir();
-    let tmp = tempfile::tempdir().into_diagnostic()?;
-    let local = tmp.path().join("local_components.yml");
-    let managed = tmp.path().join("managed_components_list.cmake");
-    let mut text = format!(
-        "components:\n  - name: \"main\"\n    path: \"{}\"\n",
-        pdir.join("main").display()
-    );
-    let user = b.layout.root.join("components");
-    if let Ok(rd) = std::fs::read_dir(&user) {
-        let mut dirs: Vec<_> = rd
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_dir())
-            .collect();
-        dirs.sort();
-        for d in dirs {
-            let name = d
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            text += &format!("  - name: \"{name}\"\n    path: \"{}\"\n", d.display());
-        }
-    }
-    fsx::write(&local, text)?;
-    let mut cmd = std::process::Command::new(b.python());
-    b.env().apply(&mut cmd);
-    cmd.args(["-m", "idf_component_manager.prepare_components"])
-        .arg(format!("--project_dir={}", pdir.display()))
-        .arg(format!("--lock_path={}", pdir.join(LOCK_NAME).display()))
-        .arg("--interface_version=4");
-    // The values of the last configure, for `matches:` rules on Kconfig.
-    let sdkconfig = b.layout.dir().join("config/sdkconfig.json");
-    if sdkconfig.is_file() {
-        cmd.arg(format!("--sdkconfig_json_file={}", sdkconfig.display()));
-    }
-    cmd.arg("prepare_dependencies")
-        .arg(format!("--local_components_list_file={}", local.display()))
-        .arg(format!(
-            "--managed_components_list_file={}",
-            managed.display()
-        ));
-    run_manager(cmd)?;
+    b.reconfigure("Resolving dependencies", manager_errors)?;
     read_solved(b)
 }
 
-/// Run the manager; on failure show what it complained about, without its
-/// progress notes (`-v` shows everything).
-fn run_manager(mut cmd: std::process::Command) -> Result<()> {
-    if crate::ui::verbosity() >= crate::ui::Verbosity::Verbose {
-        return crate::build::run_captured(cmd, "Resolving dependencies", "component-manager");
-    }
-    let out = cmd
-        .output()
-        .into_diagnostic()
-        .wrap_err("running the component manager")?;
-    if out.status.success() {
-        return Ok(());
-    }
-    let mut log = String::from_utf8_lossy(&out.stdout).into_owned();
-    log.push_str(&String::from_utf8_lossy(&out.stderr));
-    bail!(
-        "Resolving dependencies failed{}",
-        crate::ui::failed_output("component-manager", &manager_errors(&log))
-    );
-}
-
-/// The manager's output without `NOTE:` lines, progress dots, and the
-/// complaint about the SDK having no `.git`.
+/// What the manager complained about: the message of CMake's error when it
+/// failed at configure time, else its output without `NOTE:` lines,
+/// progress dots, and the complaint about the SDK having no `.git`.
 fn manager_errors(log: &str) -> String {
+    let all: Vec<&str> = log.lines().collect();
+    if let Some(start) = all.iter().position(|l| l.starts_with("CMake Error at")) {
+        let message: Vec<&str> = all[start + 1..]
+            .iter()
+            .take_while(|l| !l.starts_with("Call Stack") && !l.starts_with("CMake Error"))
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .collect();
+        if !message.is_empty() {
+            return message.join("\n");
+        }
+    }
     let lines: Vec<&str> = log
         .lines()
         .map(|l| l.trim_start_matches('.'))
@@ -503,6 +452,23 @@ mod tests {
         assert_eq!(
             manager_errors(log),
             "ERROR: Version solving failed:\n    - no versions of x/y match *"
+        );
+    }
+
+    /// What `cmake` printed when the manager failed at configure (IDF 6.0.3).
+    #[test]
+    fn errors_from_a_failed_configure() {
+        let log = "-- Building ESP-IDF components for target esp32c6\n\
+                   HINT: Please check manifest file of the following component(s): main\n\
+                   CMake Error at /sdk/esp-idf/tools/cmake/build.cmake:697 (message):\n  \
+                   WARNING: Component \"x/y\" not found\n  \
+                   ERROR: Version solving failed:\n      - no versions of x/y match *\n\
+                   Call Stack (most recent call first):\n  \
+                   /sdk/esp-idf/tools/cmake/project.cmake:773 (idf_build_process)\n";
+        assert_eq!(
+            manager_errors(log),
+            "WARNING: Component \"x/y\" not found\nERROR: Version solving failed:\n\
+             - no versions of x/y match *"
         );
     }
 

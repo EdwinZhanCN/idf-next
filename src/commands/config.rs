@@ -11,7 +11,7 @@ use crate::kconfig::{self, Evaluator, Kind, Menus, Symbol, Values};
 use crate::manifest::{ConfigKey, ConfigValue};
 use crate::sdk::Ctx;
 use crate::{fsx, json, ui};
-use miette::Result;
+use miette::{IntoDiagnostic, Result, WrapErr};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -45,6 +45,8 @@ impl Session {
             // without build.ninja the next build configures from scratch.
             let ninja = dir.join("build.ninja");
             if generated.changed && ninja.exists() {
+                // Keeps kconfgen's command, which is read from build.ninja.
+                Evaluator::new(&p.build())?;
                 fsx::remove_file(&ninja)?;
             }
             let menus = Menus::load(&dir.join("config/kconfig_menus.json"))?;
@@ -712,22 +714,45 @@ fn with_edits(
     m
 }
 
-fn menu(mut s: Session, global: &GlobalArgs) -> Result<()> {
+fn menu(s: Session, global: &GlobalArgs) -> Result<()> {
     use std::io::IsTerminal;
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return Err(miette::miette!("menuconfig needs a terminal"));
     }
+    // `idf.py menuconfig` edits the build's sdkconfig, started over from
+    // idf.toml alone (what a build starts from) and put back the same way
+    // afterwards, so that only what lands in idf.toml lasts.
+    s.p.build().configure(&build::Generated::default())?;
     let ev = s.evaluator()?;
-    // menuconfig edits an sdkconfig made from idf.toml alone, the one a
-    // build starts from. It sits in the build directory because menuconfig
-    // shows its path.
-    let work = s.p.layout.dir().join("menuconfig");
-    fsx::create_dir_all(&work)?;
-    let sdkconfig = work.join("sdkconfig");
-    let before = ev.write_sdkconfig(&s.defaults_text(), &sdkconfig)?;
-    ev.menuconfig(&sdkconfig)?;
-    let after = ev.read(&sdkconfig)?;
+    let sdkconfig = s.p.layout.sdkconfig();
+    let original = s.defaults_text();
+    let before = ev.write_sdkconfig(&original, &sdkconfig)?;
+    let mut cmd = s.p.build().idf_py();
+    cmd.arg("menuconfig");
+    ui::detail("Running", format!("{cmd:?}"));
+    let edited = match cmd.status() {
+        Ok(st) if st.success() => ev
+            .read(&sdkconfig)
+            .and_then(|after| menu_apply(s, global, &ev, before, after)),
+        Ok(st) => Err(miette::miette!("idf.py menuconfig exited with {st}")),
+        Err(e) => Err(e)
+            .into_diagnostic()
+            .wrap_err("running idf.py menuconfig"),
+    };
+    let defaults = edited.as_deref().unwrap_or(&original);
+    let restored = ev.write_sdkconfig(defaults, &sdkconfig);
+    edited.and(restored).map(|_| ())
+}
 
+/// Write what changed in menuconfig to idf.toml; the defaults text that
+/// results.
+fn menu_apply(
+    mut s: Session,
+    global: &GlobalArgs,
+    ev: &Evaluator,
+    before: Values,
+    after: Values,
+) -> Result<String> {
     let profile = edit_profile(global);
     let table = match &profile {
         Some(p) => {
@@ -767,7 +792,7 @@ fn menu(mut s: Session, global: &GlobalArgs) -> Result<()> {
     }
     if edits.is_empty() {
         ui::status("Unchanged", "idf.toml (no options changed)");
-        return Ok(());
+        return Ok(s.defaults_text());
     }
 
     // Entries set back to Kconfig's default can go, if the result stays the same.
@@ -809,7 +834,7 @@ fn menu(mut s: Session, global: &GlobalArgs) -> Result<()> {
         .collect();
     if edits.is_empty() {
         ui::status("Unchanged", "idf.toml (no options changed)");
-        return Ok(());
+        return Ok(s.defaults_text());
     }
     s.p.project.edit_config(profile.as_deref(), &edits)?;
 
@@ -841,5 +866,5 @@ fn menu(mut s: Session, global: &GlobalArgs) -> Result<()> {
             ));
         }
     }
-    Ok(())
+    Ok(s.defaults_text())
 }

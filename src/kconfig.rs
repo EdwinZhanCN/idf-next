@@ -359,50 +359,137 @@ pub fn explain_dependency(expr: &str, values: &Values) -> String {
     out
 }
 
-/// Runs kconfgen and menuconfig against a configured build directory, with
-/// the arguments IDF's `kconfig.cmake` passes.
+/// kconfgen as the SDK's own build runs it, minus the files it reads and
+/// writes: taken from the `config-report` target IDF's `kconfig.cmake` adds
+/// to every configured build, so the arguments and environment always match
+/// the SDK in use instead of a copy of one release's `kconfig.cmake`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Kconfgen {
+    /// Program and arguments, without `--config`, `--defaults`, `--output`
+    /// and the report verbosity.
+    base: Vec<String>,
+    kconfig: String,
+    rename: String,
+    env_file: String,
+    /// The `--env NAME=VALUE` pairs.
+    env: Vec<(String, String)>,
+}
+
+impl Kconfgen {
+    /// Find kconfgen among the commands of `ninja -t commands config-report`.
+    fn from_ninja(commands: &str) -> Result<Kconfgen> {
+        let line = commands
+            .lines()
+            .rev()
+            .find(|l| l.contains("kconfgen"))
+            .ok_or_else(|| miette::miette!("no kconfgen command"))?;
+        let words = shlex::split(line).ok_or_else(|| miette::miette!("cannot split {line:?}"))?;
+        let run = words
+            .split(|w| w == "&&")
+            .find(|c| c.windows(2).any(|w| w[0] == "-m" && w[1] == "kconfgen"))
+            .ok_or_else(|| miette::miette!("no `python -m kconfgen` in {line:?}"))?;
+        let (mut base, mut env) = (Vec::new(), Vec::new());
+        let (mut kconfig, mut rename, mut env_file) = (None, None, None);
+        let mut it = run.iter();
+        while let Some(w) = it.next() {
+            let mut value = || {
+                it.next()
+                    .cloned()
+                    .ok_or_else(|| miette::miette!("{w} without a value in {line:?}"))
+            };
+            match w.as_str() {
+                "--config" | "--defaults" => {
+                    value()?;
+                    continue;
+                }
+                "--output" => {
+                    value()?;
+                    value()?;
+                    continue;
+                }
+                "--env" => {
+                    let pair = value()?;
+                    if pair.starts_with("KCONFIG_REPORT_VERBOSITY=") {
+                        continue;
+                    }
+                    let (k, v) = pair.split_once('=').unwrap_or((&pair, ""));
+                    env.push((k.to_owned(), v.to_owned()));
+                    base.extend([w.clone(), pair]);
+                }
+                "--kconfig" | "--sdkconfig-rename" | "--env-file" => {
+                    let v = value()?;
+                    match w.as_str() {
+                        "--kconfig" => kconfig = Some(v.clone()),
+                        "--sdkconfig-rename" => rename = Some(v.clone()),
+                        _ => env_file = Some(v.clone()),
+                    }
+                    base.extend([w.clone(), v]);
+                }
+                _ => base.push(w.clone()),
+            }
+        }
+        let missing = |what: &str| miette::miette!("no {what} in {line:?}");
+        Ok(Kconfgen {
+            base,
+            kconfig: kconfig.ok_or_else(|| missing("--kconfig"))?,
+            rename: rename.ok_or_else(|| missing("--sdkconfig-rename"))?,
+            env_file: env_file.ok_or_else(|| missing("--env-file"))?,
+            env,
+        })
+    }
+}
+
+/// Runs kconfgen against a configured build directory, as IDF's own build
+/// does (see [`Kconfgen`]).
 pub struct Evaluator {
     python: PathBuf,
-    idf_path: PathBuf,
     env: crate::sdk::Environment,
     layout: Layout,
-    idf_version: String,
+    kconfgen: Kconfgen,
 }
 
 impl Evaluator {
     pub fn new(build: &Build<'_>) -> Result<Evaluator> {
-        let installed = build.installed;
-        if !build.layout.dir().join("config.env").is_file() {
+        let dir = build.layout.dir();
+        // Kept for when `config` has removed build.ninja to make the next
+        // build configure again: kconfgen's command does not change with values.
+        let saved = dir.join("config/kconfgen-command");
+        let commands = if dir.join("build.ninja").is_file() {
+            let mut ninja = build.tool("ninja")?;
+            ninja
+                .arg("-C")
+                .arg(&dir)
+                .args(["-t", "commands", "config-report"]);
+            let out = ninja
+                .output()
+                .into_diagnostic()
+                .wrap_err("asking ninja for kconfgen's command")?;
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            if out.status.success() && saved.parent().is_some_and(Path::is_dir) {
+                crate::fsx::write(&saved, &text)?;
+            }
+            text
+        } else {
+            std::fs::read_to_string(&saved).ok().unwrap_or_default()
+        };
+        if !dir.join("config.env").is_file() || commands.is_empty() {
             return Err(miette::miette!(
                 "the build directory is not configured; run `idf build` first"
             ));
         }
+        let kconfgen = Kconfgen::from_ninja(&commands).map_err(|e| {
+            miette::miette!(
+                help = "idf-next runs kconfgen the way the SDK's `config-report` build target \
+                            does; this SDK's build has no such target, or it changed shape.",
+                "{e}"
+            )
+        })?;
         Ok(Evaluator {
-            python: installed.python.python(),
-            idf_path: installed.sdk.idf_path(),
+            python: build.installed.python.python(),
             env: build.env().clone(),
             layout: build.layout.clone(),
-            idf_version: installed.sdk.record.idf.version.to_string(),
+            kconfgen,
         })
-    }
-
-    fn envs(&self) -> Vec<(String, String)> {
-        let dir = self.layout.dir();
-        vec![
-            ("IDF_TARGET".into(), self.layout.target.to_string()),
-            ("IDF_TOOLCHAIN".into(), "gcc".into()),
-            ("IDF_ENV_FPGA".into(), String::new()),
-            ("IDF_INIT_VERSION".into(), self.idf_version.clone()),
-            ("IDF_MINIMAL_BUILD".into(), "n".into()),
-            (
-                "COMPONENT_KCONFIGS_SOURCE_FILE".into(),
-                dir.join("kconfigs.in").display().to_string(),
-            ),
-            (
-                "COMPONENT_KCONFIGS_PROJBUILD_SOURCE_FILE".into(),
-                dir.join("kconfigs_projbuild.in").display().to_string(),
-            ),
-        ]
     }
 
     /// kconfgen on `config` (an sdkconfig, created if missing) and, when
@@ -410,23 +497,19 @@ impl Evaluator {
     fn kconfgen(&self, config: &Path, defaults: Option<&str>, write: bool) -> Result<Values> {
         let tmp = tempfile::tempdir().into_diagnostic()?;
         let json = tmp.path().join("sdkconfig.json");
-        let mut cmd = std::process::Command::new(&self.python);
+        let (program, args) = self
+            .kconfgen
+            .base
+            .split_first()
+            .expect("kconfgen has a program");
+        let mut cmd = std::process::Command::new(program);
         self.env.apply(&mut cmd);
-        cmd.args(["-m", "kconfgen", "--list-separator=semicolon", "--kconfig"])
-            .arg(self.idf_path.join("Kconfig"))
-            .arg("--sdkconfig-rename")
-            .arg(self.idf_path.join("sdkconfig.rename"))
-            .arg("--config")
-            .arg(config);
+        cmd.current_dir(self.layout.dir()).args(args);
+        cmd.arg("--config").arg(config);
         if let Some(text) = defaults {
             let path = tmp.path().join("sdkconfig.defaults");
             crate::fsx::write(&path, text)?;
             cmd.arg("--defaults").arg(path);
-        }
-        cmd.arg("--env-file")
-            .arg(self.layout.dir().join("config.env"));
-        for (k, v) in self.envs().into_iter().take(5) {
-            cmd.arg("--env").arg(format!("{k}={v}"));
         }
         cmd.args([
             "--env",
@@ -502,11 +585,16 @@ impl Evaluator {
         let defaults_path = tmp.path().join("sdkconfig.defaults");
         crate::fsx::write(&defaults_path, defaults)?;
         let output = tmp.path().join("why.json");
-        let env: BTreeMap<String, String> = self.envs().into_iter().collect();
+        let env: BTreeMap<&str, &str> = self
+            .kconfgen
+            .env
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
         let input = serde_json::json!({
-            "kconfig": self.idf_path.join("Kconfig"),
-            "rename": self.idf_path.join("sdkconfig.rename"),
-            "env_file": self.layout.dir().join("config.env"),
+            "kconfig": self.kconfgen.kconfig,
+            "rename": self.kconfgen.rename,
+            "env_file": self.kconfgen.env_file,
             "env": env,
             "defaults": defaults_path,
             "names": names,
@@ -514,7 +602,8 @@ impl Evaluator {
         });
         let mut cmd = std::process::Command::new(&self.python);
         self.env.apply(&mut cmd);
-        cmd.arg("-I")
+        cmd.current_dir(self.layout.dir())
+            .arg("-I")
             .arg(&script)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
@@ -549,33 +638,6 @@ impl Evaluator {
         let problems = check(config, menus, values);
         let whys = self.why(defaults, &no_effect_keys(&problems))?;
         Ok(describe(&problems, menus, values, &whys))
-    }
-
-    /// Upstream menuconfig on `sdkconfig`, in this terminal.
-    pub fn menuconfig(&self, sdkconfig: &Path) -> Result<()> {
-        let mut cmd = std::process::Command::new(&self.python);
-        self.env.apply(&mut cmd);
-        // `python -m esp_menuconfig`, minus the NOTE lines Kconfig prints
-        // about the SDK's own files (deprecated hex literals and the like).
-        const RUN: &str = "import runpy, sys\n\
-            from esp_pylib.logger import log\n\
-            log.note = lambda *a, **k: None\n\
-            sys.argv = ['esp_menuconfig', sys.argv[1]]\n\
-            runpy.run_module('esp_menuconfig', run_name='__main__', alter_sys=True)\n";
-        cmd.envs(self.envs())
-            .env("KCONFIG_CONFIG", sdkconfig)
-            .arg("-c")
-            .arg(RUN)
-            .arg(self.idf_path.join("Kconfig"));
-        crate::ui::detail("Running", format!("{cmd:?}"));
-        let status = cmd
-            .status()
-            .into_diagnostic()
-            .wrap_err("running menuconfig")?;
-        if !status.success() {
-            return Err(miette::miette!("menuconfig exited with {status}"));
-        }
-        Ok(())
     }
 }
 
@@ -768,6 +830,40 @@ pub fn show_config(v: &ConfigValue) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// `ninja -t commands config-report` in an IDF 6.0.3 build (paths shortened).
+    #[test]
+    fn kconfgen_from_the_config_report_target() {
+        let ninja = "cd /b && /v/python /idf/tools/kconfig_new/prepare_kconfig_files.py \
+            --list-separator=semicolon --env-file /b/config.env && /v/python -m kconfgen \
+            --list-separator=semicolon --kconfig /idf/Kconfig --sdkconfig-rename \
+            /idf/sdkconfig.rename --config /b/sdkconfig --defaults /b/project/sdkconfig.defaults \
+            --env IDF_MINIMAL_BUILD=n --env-file /b/config.env --env IDF_TARGET=esp32c6 \
+            --env IDF_TOOLCHAIN=gcc --env IDF_ENV_FPGA= --env IDF_INIT_VERSION=6.0.3 \
+            --output report /b/config/kconfig_parse_report.json \
+            --env KCONFIG_REPORT_VERBOSITY=default\n";
+        let k = Kconfgen::from_ninja(ninja).unwrap();
+        assert_eq!(
+            k.base.join(" "),
+            "/v/python -m kconfgen --list-separator=semicolon --kconfig /idf/Kconfig \
+             --sdkconfig-rename /idf/sdkconfig.rename --env IDF_MINIMAL_BUILD=n \
+             --env-file /b/config.env --env IDF_TARGET=esp32c6 --env IDF_TOOLCHAIN=gcc \
+             --env IDF_ENV_FPGA= --env IDF_INIT_VERSION=6.0.3"
+        );
+        assert_eq!(k.kconfig, "/idf/Kconfig");
+        assert_eq!(k.rename, "/idf/sdkconfig.rename");
+        assert_eq!(k.env_file, "/b/config.env");
+        assert_eq!(k.env[1], ("IDF_TARGET".to_owned(), "esp32c6".to_owned()));
+        assert_eq!(k.env[3], ("IDF_ENV_FPGA".to_owned(), String::new()));
+
+        let quoted = "cd /b && \"/my py/python\" -m kconfgen --kconfig \"/i d/Kconfig\" \
+            --sdkconfig-rename /r --env-file /e";
+        let k = Kconfgen::from_ninja(quoted).unwrap();
+        assert_eq!(k.base[0], "/my py/python");
+        assert_eq!(k.kconfig, "/i d/Kconfig");
+
+        assert!(Kconfgen::from_ninja("ninja: error: unknown target 'config-report'").is_err());
+    }
 
     fn menus() -> Menus {
         let items = json!([

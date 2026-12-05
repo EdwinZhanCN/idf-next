@@ -353,6 +353,9 @@ impl<'a> Build<'a> {
             ("IDF_TARGET".to_owned(), layout.target.as_str().to_owned()),
             // The SDK has no .git (see P1); there are no submodules to check.
             ("IDF_SKIP_CHECK_SUBMODULES".to_owned(), "1".to_owned()),
+            // idf.py turns this into CCACHE_ENABLE; pinned so that it matches
+            // what `configure` cached and idf.py never configures again.
+            ("IDF_CCACHE_ENABLE".to_owned(), "0".to_owned()),
             // The manager only runs when [dependencies] produced a manifest
             // (see deps.rs); without one it would only slow configure down.
             (
@@ -409,29 +412,58 @@ impl<'a> Build<'a> {
     /// Run CMake's configure step if the build directory needs it; whether
     /// it ran.
     pub fn configure(&self, generated: &Generated) -> Result<bool> {
-        let dir = self.layout.dir();
-        if !generated.changed && dir.join("build.ninja").is_file() {
+        if !generated.changed && self.layout.dir().join("build.ninja").is_file() {
             return Ok(false);
         }
+        self.reconfigure("CMake configure", |log| log.to_owned())?;
+        Ok(true)
+    }
+
+    /// Run CMake's configure step. This is where IDF runs the component
+    /// manager and kconfgen with the arguments of the SDK in use. On failure
+    /// the log is shown through `filter`, under `what`.
+    pub fn reconfigure(&self, what: &str, filter: impl Fn(&str) -> String) -> Result<()> {
         ui::status(
             "Configuring",
             format!("{} for {}", self.layout.profile, self.layout.target),
         );
+        // The cache entries `idf.py` passes (tools.py, ensure_build_directory),
+        // so that idf.py run on this directory finds nothing to change.
         let mut cmd = self.tool("cmake")?;
         cmd.arg("-G")
             .arg("Ninja")
-            .arg("-S")
-            .arg(self.layout.project_dir())
             .arg("-B")
-            .arg(&dir)
-            .arg(format!("-DIDF_TARGET={}", self.layout.target))
+            .arg(self.layout.dir())
+            .arg("-DPYTHON_DEPS_CHECKED=1")
             .arg(format!(
                 "-DPYTHON={}",
                 self.installed.python.python().display()
             ))
-            .arg("-DCCACHE_ENABLE=0");
-        run_captured(cmd, "CMake configure", "cmake")?;
-        Ok(true)
+            .arg("-DESP_PLATFORM=1")
+            .arg("-DCCACHE_ENABLE=False")
+            .arg(format!("-DIDF_TARGET={}", self.layout.target))
+            .arg(self.layout.project_dir());
+        run_captured_with(cmd, what, "cmake", filter)
+    }
+
+    /// `idf.py` on this build: the SDK's own, on the generated project and
+    /// this build directory, in the SDK's environment.
+    pub fn idf_py(&self) -> Command {
+        let mut cmd = Command::new(self.installed.python.python());
+        self.env.apply(&mut cmd);
+        cmd.args(self.idf_py_args());
+        cmd
+    }
+
+    /// `idf.py -C <generated project> -B <build dir>`, without the interpreter.
+    pub fn idf_py_args(&self) -> Vec<std::ffi::OsString> {
+        vec![
+            self.installed.sdk.idf_path().join("tools/idf.py").into(),
+            "-C".into(),
+            self.layout.project_dir().into(),
+            "-B".into(),
+            self.layout.dir().into(),
+        ]
     }
 
     /// Build everything (`ninja` via `cmake --build`).
@@ -485,7 +517,17 @@ fn symlink(_target: &Path, _link: &Path) -> Result<()> {
 }
 
 /// Run a command, showing its output only with `-v` or when it fails.
-pub fn run_captured(mut cmd: Command, what: &str, tool: &str) -> Result<()> {
+pub fn run_captured(cmd: Command, what: &str, tool: &str) -> Result<()> {
+    run_captured_with(cmd, what, tool, |log| log.to_owned())
+}
+
+/// [`run_captured`], showing a failure's log through `filter`.
+pub fn run_captured_with(
+    mut cmd: Command,
+    what: &str,
+    tool: &str,
+    filter: impl Fn(&str) -> String,
+) -> Result<()> {
     if ui::verbosity() >= ui::Verbosity::Verbose {
         let status = ui::run(&mut cmd, tool, ui::Output::Shown)
             .into_diagnostic()
@@ -503,7 +545,7 @@ pub fn run_captured(mut cmd: Command, what: &str, tool: &str) -> Result<()> {
     if !out.status.success() {
         let mut log = String::from_utf8_lossy(&out.stdout).into_owned();
         log.push_str(&String::from_utf8_lossy(&out.stderr));
-        bail!("{what} failed{}", ui::failed_output(tool, &log));
+        bail!("{what} failed{}", ui::failed_output(tool, &filter(&log)));
     }
     Ok(())
 }

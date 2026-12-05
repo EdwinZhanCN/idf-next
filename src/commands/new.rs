@@ -92,7 +92,7 @@ pub fn target(global: &GlobalArgs, action: &TargetAction) -> Result<()> {
             let mut project = Project::require(global.project.as_deref(), "target set")?;
             if !chip.is_known() {
                 ui::warn(format!(
-                    "{chip} is not a chip ESP-IDF 6.0 supports as stable; the SDK will decide"
+                    "{chip} is not a chip idf knows as stable; the SDK will decide"
                 ));
             }
             let previous = project.manifest.project.target.clone();

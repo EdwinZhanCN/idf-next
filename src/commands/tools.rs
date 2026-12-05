@@ -193,22 +193,14 @@ pub fn coredump(ctx: &Ctx, global: &GlobalArgs, args: &[String]) -> Result<()> {
 pub fn debug(ctx: &Ctx, global: &GlobalArgs, args: &[String]) -> Result<()> {
     let p = prepare(ctx, global, "debug")?;
     build::generate(&p.project, &p.layout)?;
-    let b = p.build();
-    let mut cmd = Command::new(p.installed.python.python());
-    b.env().apply(&mut cmd);
+    let mut cmd = p.build().idf_py();
     if std::env::var_os("OPENOCD_COMMANDS").is_none()
         && let Some(openocd) = &p.project.manifest.debug.openocd
     {
         ui::detail("Debugging", format!("OpenOCD {}", openocd.get_ref()));
         cmd.env("OPENOCD_COMMANDS", openocd.get_ref());
     }
-    cmd.arg(p.installed.sdk.idf_path().join("tools/idf.py"))
-        .arg("-C")
-        .arg(p.layout.project_dir())
-        .arg("-B")
-        .arg(p.layout.dir())
-        .args(["openocd", "gdb"])
-        .args(args);
+    cmd.args(["openocd", "gdb"]).args(args);
     finish(cmd, "idf.py")
 }
 

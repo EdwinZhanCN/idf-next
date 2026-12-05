@@ -1,7 +1,7 @@
 # What has been verified, and what has not
 
 All phases P0–P5 are complete (2026-11-13 → 11-20); v0.1.0 tagged 2026-11-21.
-Verification host: macOS arm64 (M-series). SDK: ESP-IDF v6.0.3.
+Verification host: macOS arm64 (M-series). SDKs: ESP-IDF v6.0.3; v6.1.1 since 2026-12-05.
 **Only board ever tested: ESP32-P4 rev v1.3, USB-Serial-JTAG, 16 MB flash.**
 
 Add a line here whenever something is verified for real; say on what.
@@ -25,10 +25,15 @@ Add a line here whenever something is verified for real; say on what.
 | debug | 2026-12-05, P4 **v1.0** built-in USB-Serial-JTAG, IDF 6.0.3's OpenOCD, no `[debug]`: SDK default `-f board/esp32p4-builtin.cfg`, GDB connects, stops at `app_main`, a software breakpoint in flash (`break crash_here`) hits, no OpenOCD errors, nothing left running after `quit`. `[debug] openocd` with `-c 'adapter speed 5000'` reaches OpenOCD (5000 kHz) and `OPENOCD_COMMANDS` overrides it (3000 kHz). Earlier, on a P4 v1.3, GDB was refused until `-c 'gdb_memory_map disable'` was added (OpenOCD's flash stub faulted at `0x43ff8000`); not rechecked on v1.3, and v1.0 does not need it. |
 | Device commands on P4 v3 | 2026-12-05, ESP32-P4 **v3.2** (self-made board, CH343 bridge), fresh `idf new` project with default config (no `ESP32P4_SELECTS_REV_LESS_V3`): `idf run` flashes (esptool accepts the image), clean boot after the monitor's reset, panic decodes including ROM frames (`_vfiprintf_r in ROM`, rev300 ROM ELF), reboot followed. No JTAG on that board, so `debug` untested on v3. |
 | Device commands over USB-Serial-JTAG | 2026-12-05, same P4 v1.0 through its USB-Serial-JTAG (303a:1001): `idf run` flashes, the monitor's reset (`CHIP_USB_UART_RESET`) gives a clean boot, a panic decodes and the reboot after it is followed. |
+| SDK-derived upstream calls | 2026-12-05, no board, esp32c6 project on **IDF 6.0.3 and 6.1.1 with the same code** (nothing 6.1-specific): `build`; `idf native -- size` right after it runs no CMake; `config get/set/diff/explain`, including after `set` removed build.ninja (saved kconfgen command) and the "has no effect" explanation; `add`/`tree`/`update`/`remove` with `espressif/led_strip`, and an unknown component shows only the manager's message; `image --format bin/uf2`; with `-p /dev/no-such-port`: `flash` reaches esptool through `idf.py flash`, `erase` through `idf.py erase-flash`, `monitor` execs esp-idf-monitor with the command line idf.py built (6.1's order included) and `-m` pointing at idf. `cargo test` with 6.1.1 installed (eFuse lists checked against its espefuse). On 6.1.1 in a pty, `config menu` opens 6.1's new menuconfig through `idf.py menuconfig`; quitting with save of an unchanged configuration reports "Unchanged", `idf.toml` is untouched and the next build succeeds (editing an option inside it not tried). |
 | `--json` | 2026-12-05, esp32p4 project, IDF 6.0.3, no board: `build` (warning shown as ninja `log` lines, `compile` progress, five artifacts; a compile error gives the GCC lines as `log` then `ok:false`), `config get/set/diff/explain`, `doctor`, `env`, `sdk list` each end in one `result` with nothing on stderr. On the P4 v3.2 board (CH343): `--json flash` writes (esptool's lines as `log`, `data` `{port, baud, targets}`), `--json erase --region 0x9000 4K` works; flashing a build that selects `ESP32P4_SELECTS_REV_LESS_V3` is refused by esptool and `error.help` says to remove the key. tests/json.rs covers the offline commands, usage errors and refusals. |
 
 ## Not verified
 
+- Any board since device commands and `config menu` went through the SDK's `idf.py`
+  (2026-12-05): `flash`, `run`, `erase`, `monitor` (command line from `idf.py monitor`),
+  `config menu` (`idf.py menuconfig`). Checked only up to the tool opening a missing port.
+- IDF 6.0.3 with `config menu` since the switch to `idf.py menuconfig` (6.1.1 checked).
 - Device commands on P4 v1.3, and `idf debug` on P4 v1.3 / v3, since the switch to esptool,
   esp-idf-monitor and `[debug] openocd`.
 - FTDI / ESP-Prog debugging through `[debug] openocd`.
@@ -56,6 +61,7 @@ Build
   `idf build` (idf.py does the same).
 
 Config
+- `config menu` shows the Kconfig deprecation NOTEs idf.py prints about the SDK's own files.
 - `config set` checks only the value being set; knock-on changes show only in `config diff`.
 - Symbols with a hidden prompt (e.g. `ESP_CONSOLE_UART_BAUDRATE` behind
   `ESP_CONSOLE_UART_CUSTOM`) are written with a warning, not refused.
@@ -63,8 +69,8 @@ Config
 Dependencies
 - First configure of a fresh build dir needs network (no `manifest_hash` → solve). True offline
   needs a ported resolver or computing `manifest_hash`.
-- `add`/`update`/`tree` give the manager the last configure's `config/sdkconfig.json`; before
-  any configure, Kconfig `matches` rules don't apply, and after changing `[config]` it is stale.
+- `add`/`update`/`remove` solve through a full CMake configure (a few seconds more than calling
+  the manager directly, the price of using the SDK's own arguments).
 - With `targets`-limited deps, `idf.lock` is the union over chips; entries are never pruned on chip switch.
 - The manager's git cache breaks on `file://` repos (`not a tree object`); https is fine.
 
@@ -77,6 +83,6 @@ Platform
 - Should user components' options live in idf.toml (translated to Kconfig) or keep their own
   Kconfig files? Today `src/Kconfig*` and components' own Kconfig both work.
 - Which chips to support by default? Any `esp32*` name is accepted; `chip::KNOWN_CHIPS` lists
-  IDF 6.0's non-preview chips. This decides the test matrix.
+  IDF 6.1's non-preview chips. This decides the test matrix.
 - The terminal logo uses the Espressif trademark: confirm the press kit guidelines allow it in a
   wheel published to PyPI.

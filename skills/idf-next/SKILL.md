@@ -6,9 +6,9 @@ description: Build, configure, flash and monitor ESP-IDF firmware with idf-next,
 # Using idf-next
 
 `idf` drives ESP-IDF from one file, `idf.toml`. It installs the SDK, toolchains and Python
-for itself, generates everything CMake needs under `build/`, and runs esptool, esp-idf-monitor
-and the other upstream tools the way `idf.py` does.
-Supports ESP-IDF `>=6.0, <6.1` on macOS arm64, Linux x86_64 and Linux aarch64.
+for itself, generates everything CMake needs under `build/`, and runs flashing, the monitor,
+menuconfig and the other upstream tools through the SDK's own `idf.py`.
+Supports ESP-IDF 6.0 and later (no upper bound) on macOS arm64, Linux x86_64 and Linux aarch64.
 
 - Every command and option: [references/commands.md](references/commands.md)
 - Every idf.toml key and its validation: [references/idf-toml.md](references/idf-toml.md)
