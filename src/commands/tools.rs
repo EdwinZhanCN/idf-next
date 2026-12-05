@@ -187,8 +187,9 @@ pub fn coredump(ctx: &Ctx, global: &GlobalArgs, args: &[String]) -> Result<()> {
 
 // ----------------------------------------------------------------- debug ---
 
-/// `idf.py openocd gdb`, with the OpenOCD board file picked for the
-/// USB-Serial-JTAG built into the chip when that is what is connected.
+/// `idf.py openocd gdb`. OpenOCD's arguments: `idf debug -- --openocd-commands …`,
+/// else `OPENOCD_COMMANDS`, else `[debug] openocd` in idf.toml, else the
+/// SDK's default for the target (idf.py decides all but idf.toml's).
 pub fn debug(ctx: &Ctx, global: &GlobalArgs, args: &[String]) -> Result<()> {
     let p = prepare(ctx, global, "debug")?;
     build::generate(&p.project, &p.layout)?;
@@ -196,27 +197,10 @@ pub fn debug(ctx: &Ctx, global: &GlobalArgs, args: &[String]) -> Result<()> {
     let mut cmd = Command::new(p.installed.python.python());
     b.env().apply(&mut cmd);
     if std::env::var_os("OPENOCD_COMMANDS").is_none()
-        && let Some(mut commands) = builtin_jtag_commands(global, &b, p.layout.target.as_str())
+        && let Some(openocd) = &p.project.manifest.debug.openocd
     {
-        // OpenOCD's flash stub faults on ESP32-P4 before v3 (seen on v1.3), and
-        // GDB's connection is then refused. Without the flash memory map GDB
-        // still works, with hardware breakpoints only.
-        let rev_less_v3 = firmware::Sdkconfig::load(&p.layout.sdkconfig())
-            .ok()
-            .and_then(|c| c.get("ESP32P4_SELECTS_REV_LESS_V3").map(str::to_owned))
-            .is_some_and(|v| v == "y");
-        if rev_less_v3 {
-            ui::status(
-                "Debugging",
-                "ESP32-P4 before v3: OpenOCD cannot read the flash map, so breakpoints in flash use the chip's hardware breakpoints",
-            );
-            commands.push_str(" -c 'gdb_memory_map disable'");
-        }
-        ui::detail(
-            "Debugging",
-            format!("through the chip's USB-Serial-JTAG: {commands}"),
-        );
-        cmd.env("OPENOCD_COMMANDS", commands);
+        ui::detail("Debugging", format!("OpenOCD {}", openocd.get_ref()));
+        cmd.env("OPENOCD_COMMANDS", openocd.get_ref());
     }
     cmd.arg(p.installed.sdk.idf_path().join("tools/idf.py"))
         .arg("-C")
@@ -226,24 +210,6 @@ pub fn debug(ctx: &Ctx, global: &GlobalArgs, args: &[String]) -> Result<()> {
         .args(["openocd", "gdb"])
         .args(args);
     finish(cmd, "idf.py")
-}
-
-fn builtin_jtag_commands(global: &GlobalArgs, b: &build::Build, chip: &str) -> Option<String> {
-    let port = serial::select_port(global.port.as_deref(), true).ok()?;
-    if !port.is_usb_serial_jtag() {
-        return None;
-    }
-    let scripts = b
-        .env()
-        .vars
-        .iter()
-        .find(|(k, _)| k == "OPENOCD_SCRIPTS")
-        .map(|(_, v)| std::path::PathBuf::from(v))?;
-    let board = format!("board/{chip}-builtin.cfg");
-    scripts
-        .join(&board)
-        .is_file()
-        .then(|| format!("-f {board}"))
 }
 
 #[cfg(test)]

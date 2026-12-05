@@ -125,7 +125,7 @@ after `--` goes to upstream verbatim; exit code passed back.
 | `secure` | nothing chip-related (espsecure) |
 | `coredump` | `--chip`; selected port when no `--core`/`--port`; app ELF last |
 | `efuse` | `--chip`, `--port` (not with `--virt`); burn gate described in design.md |
-| `debug` | build dirs; `OPENOCD_COMMANDS` for built-in USB-Serial-JTAG; P4 < v3 memory-map workaround |
+| `debug` | build dirs; `OPENOCD_COMMANDS` from `[debug] openocd` unless already set (otherwise idf.py's default for the target) |
 
 ## Global cache (`IDF_NEXT_HOME`, default `~/.idf-next`)
 

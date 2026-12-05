@@ -45,8 +45,6 @@ Every place the code knows the series:
   - `idf_component_manager.prepare_components` arguments and the `dependencies.lock` format (`src/deps.rs`)
   - `project.cmake` as the CMake entry point. If Build System v2 has become the default, stop
     and discuss it with the user before changing anything.
-  - OpenOCD board config names (`board/<chip>-builtin.cfg`) and whether the P4 < v3
-    `gdb_memory_map` workaround still applies
 - Then run every regression check.
 
 ## C. Upstream tool formats `idf` depends on

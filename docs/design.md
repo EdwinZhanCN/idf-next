@@ -125,9 +125,10 @@ Read before "simplifying" any of these.
   `--do-not-confirm` is refused, both before connecting. The burn/read-only lists in
   `commands/tools.rs` are hand-written; `tests/efuse_commands.rs` checks them against
   `espefuse --help` for every chip (skipped when no SDK is installed).
-- **`debug` on P4 rev < v3** (`ESP32P4_SELECTS_REV_LESS_V3`) adds `-c 'gdb_memory_map disable'`:
-  the OpenOCD flash stub hits a PMP fault at `0x43ff8000`. With built-in USB-Serial-JTAG,
-  `OPENOCD_COMMANDS=-f board/<chip>-builtin.cfg` is set unless the user set it.
+- **`debug` adds no OpenOCD arguments of its own.** Boards differ (adapter, board file, chip
+  revision quirks such as P4 < v3 needing `-c 'gdb_memory_map disable'`), and the SDK's default
+  already picks `board/<chip>-builtin.cfg` for chips with USB-Serial-JTAG. The user writes the
+  rest in `[debug] openocd`, which becomes `OPENOCD_COMMANDS` unless that is already set.
 - **A failed flash for esp32p4 adds a hint about `ESP32P4_SELECTS_REV_LESS_V3`** whenever it is
   not set: IDF builds for P4 v3 by default and esptool refuses that image on earlier chips. The
   hint is added without parsing esptool's output.

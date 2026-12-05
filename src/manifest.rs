@@ -20,6 +20,9 @@
 //!
 //! [profile.release.config]
 //! COMPILER_OPTIMIZATION_PERF = true
+//!
+//! [debug]
+//! openocd = "-f board/esp32s3-builtin.cfg"
 //! ```
 
 use crate::chip::Chip;
@@ -53,6 +56,17 @@ pub struct Manifest {
     pub partitions: Vec<Partition>,
     #[serde(default)]
     pub profile: BTreeMap<String, Profile>,
+    #[serde(default)]
+    pub debug: Debug,
+}
+
+/// `[debug]`: how `idf debug` reaches the board.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Debug {
+    /// OpenOCD's arguments, as in `OPENOCD_COMMANDS`; the SDK's default
+    /// for the target when unset.
+    pub openocd: Option<Spanned<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -385,6 +399,18 @@ impl Manifest {
                 )));
         }
 
+        if let Some(openocd) = &self.debug.openocd
+            && openocd.get_ref().trim().is_empty()
+        {
+            return Err(src
+                .error(
+                    "empty OpenOCD arguments",
+                    Some(openocd.span()),
+                    "must not be empty",
+                )
+                .with_help("remove `openocd` to use the SDK's default for the target"));
+        }
+
         let mut seen: HashMap<&str, &Spanned<String>> = HashMap::new();
         for part in &self.partitions {
             let pname = part.name.get_ref();
@@ -522,6 +548,22 @@ COMPILER_OPTIMIZATION_PERF = true
         );
         assert_eq!(m.effective_config("dev").len(), 1);
         assert!(m.has_profile("release") && m.has_profile("dev") && !m.has_profile("fast"));
+    }
+
+    #[test]
+    fn debug_openocd() {
+        assert!(parse(&with_project("")).unwrap().debug.openocd.is_none());
+        let m = parse(&with_project(
+            "[debug]\nopenocd = \"-f board/esp32-builtin.cfg -c 'adapter speed 5000'\"\n",
+        ))
+        .unwrap();
+        assert_eq!(
+            m.debug.openocd.unwrap().get_ref(),
+            "-f board/esp32-builtin.cfg -c 'adapter speed 5000'"
+        );
+        let (msg, _, line) = err(&with_project("[debug]\nopenocd = \" \"\n"));
+        assert_eq!((msg.as_str(), line), ("empty OpenOCD arguments", 6));
+        assert!(parse(&with_project("[debug]\ngdb = \"x\"\n")).is_err());
     }
 
     #[test]

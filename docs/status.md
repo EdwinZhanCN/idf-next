@@ -21,7 +21,7 @@ Add a line here whenever something is verified for real; say on what.
 | size | `--format json2` identical to `idf native size`. |
 | secure | Offline keygen/sign/verify identical to direct `espsecure`. |
 | efuse | `--virt` summary identical, virtual burn works; real chip: read-only `summary` on P4 only. Never burned a real eFuse. |
-| debug | P4 v1.3 built-in USB-Serial-JTAG with `board/esp32p4-builtin.cfg` + `gdb_memory_map disable`; GDB connects, hardware breakpoint at `app_main`. |
+| debug | P4 v1.3 built-in USB-Serial-JTAG with `-f board/esp32p4-builtin.cfg -c 'gdb_memory_map disable'` (then set automatically, now written in `[debug] openocd`); GDB connects, hardware breakpoint at `app_main`. |
 
 ## Not verified
 
@@ -30,7 +30,7 @@ Add a line here whenever something is verified for real; say on what.
   decodes a panic, `idf flash --app`, `idf monitor --no-reset`, `idf erase --partition nvs`,
   Ctrl+T Ctrl+A inside the monitor, and `timeout 15 idf monitor` with no tty.
 - UART-bridge boards (CP210x, CH34x): reset is esptool's / esp-idf-monitor's, as with idf.py.
-- FTDI / bridge debug: uses SDK default OpenOCD args; user must set `OPENOCD_COMMANDS`.
+- `[debug] openocd` on a real board (2026-12-05: the value reaches OpenOCD, checked with a missing board file).
 - Any real chip other than the P4 for flash, monitor, debug, efuse.
 - `coredump` on a real dump (only argument assembly checked).
 - Linux hosts beyond CI's `idf --version`.

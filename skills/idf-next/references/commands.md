@@ -485,9 +485,13 @@ idf debug [OPTIONS] [ARGS]...
 | `[ARGS]...` | Arguments passed to `idf.py gdb`. |
 
 - After generating the CMake project, runs `idf.py -C build/<t>/<p>/project -B build/<t>/<p> openocd gdb <ARGS>`.
-- If the environment variable `OPENOCD_COMMANDS` is not set, the selected serial port is the chip's built-in USB-Serial-JTAG (`303a:1001`), and the SDK's OpenOCD scripts contain `board/<chip>-builtin.cfg`, then `OPENOCD_COMMANDS=-f board/<chip>-builtin.cfg` is set automatically. Port detection here does not prompt for a selection.
-- If `ESP32P4_SELECTS_REV_LESS_V3=y` is set in the build's sdkconfig, `-c 'gdb_memory_map disable'` is appended. On ESP32-P4 before v3, OpenOCD cannot read the flash memory map, so breakpoints in flash use hardware breakpoints.
-- Other debug adapters (FTDI or UART bridge boards) use the SDK's default OpenOCD arguments. You must set `OPENOCD_COMMANDS` yourself.
+- OpenOCD's arguments, first match wins: `idf debug -- --openocd-commands "…"`, the
+  environment variable `OPENOCD_COMMANDS`, `[debug] openocd` in idf.toml, then the SDK's
+  default for the target (`-f board/<chip>-builtin.cfg` on chips with USB-Serial-JTAG,
+  `esp32-wrover-kit-3.3v.cfg` on esp32, `esp32s2-kaluga-1.cfg` on esp32s2).
+- Any other adapter (FTDI, ESP-Prog) or board quirk goes in `[debug] openocd`. For example,
+  ESP32-P4 before v3 needs `-c 'gdb_memory_map disable'`: OpenOCD cannot read its flash map,
+  and breakpoints in flash then use hardware breakpoints.
 
 ### idf coredump
 
@@ -706,7 +710,7 @@ flash_baud = 921600             # flash, run and erase; not monitor
 | `IDF_NEXT_UV` | uv binary to use. Default: the `uv` next to `idf`, then `uv` on `PATH`. |
 | `GITHUB_TOKEN` | Authenticates the GitHub API when resolving ESP-IDF releases (avoids rate limits). |
 | `IDF_GITHUB_ASSETS` | Download mirror for toolchains, same meaning as in `idf_tools.py`. |
-| `OPENOCD_COMMANDS` | OpenOCD arguments for `idf debug`; set automatically only for built-in USB-Serial-JTAG. |
+| `OPENOCD_COMMANDS` | OpenOCD arguments for `idf debug`; overrides `[debug] openocd` in idf.toml. |
 | `ESP_DFU_PART_SIZE` | Block size for `idf image --format dfu`. |
 | `NO_COLOR` | No colour in `idf` output or in `monitor`. |
 

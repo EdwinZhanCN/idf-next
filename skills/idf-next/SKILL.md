@@ -130,6 +130,7 @@ You usually have no terminal, so some commands behave differently. Follow these 
   Never try to work around this. Read-only commands (`summary`, `dump`) are fine; use
   `idf efuse --virt …` to rehearse. Give the user the exact command to run themselves.
 - `idf debug` starts OpenOCD + GDB interactively. Leave it to the user unless you can drive GDB.
+  Adapters other than the chip's built-in USB-Serial-JTAG need `[debug] openocd` in idf.toml.
 
 ## When something fails
 

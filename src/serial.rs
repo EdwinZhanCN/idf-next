@@ -29,8 +29,7 @@ pub struct PortChoice {
 }
 
 impl PortChoice {
-    /// Espressif's USB-Serial-JTAG peripheral, which has its own OpenOCD
-    /// board file.
+    /// Espressif's USB-Serial-JTAG peripheral, built into the chip.
     pub fn is_usb_serial_jtag(&self) -> bool {
         self.usb.vid == 0x303a && self.usb.pid == 0x1001
     }
@@ -93,8 +92,7 @@ fn usb_ports() -> Result<Vec<PortChoice>> {
 pub fn select_port(requested: Option<&str>, no_input: bool) -> Result<PortChoice> {
     let ports = usb_ports()?;
     if let Some(name) = requested {
-        // Keep the USB IDs when the port is one we can see; `debug` uses
-        // them to spot the chip's own USB-Serial-JTAG.
+        // Keep the USB IDs when the port is one we can see, to describe it.
         let usb = ports
             .iter()
             .find(|p| p.name == name || p.name == name.replacen("/dev/tty.", "/dev/cu.", 1))
