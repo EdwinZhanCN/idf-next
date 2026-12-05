@@ -10,8 +10,9 @@ use crate::commands::build::{Prepared, prepare};
 use crate::kconfig::{self, Evaluator, Kind, Menus, Symbol, Values};
 use crate::manifest::{ConfigKey, ConfigValue};
 use crate::sdk::Ctx;
-use crate::{fsx, ui};
+use crate::{fsx, json, ui};
 use miette::Result;
+use serde_json::json;
 use std::collections::BTreeMap;
 
 pub fn run(ctx: &Ctx, global: &GlobalArgs, action: &ConfigAction) -> Result<()> {
@@ -194,14 +195,23 @@ fn inactive(sym: &Symbol, values: &Values) -> miette::Report {
 fn get(s: &Session, key: &str) -> Result<()> {
     match s.lookup(key)? {
         Found::Choice(c) => match s.values.selected(c) {
-            Some(o) => println!("{o}"),
+            Some(o) => json::output(
+                &json!({"key": c.name, "kind": "choice", "value": o}),
+                |_| println!("{o}"),
+            ),
             None => return Err(miette::miette!("{} is not active in this build", c.name)),
         },
-        Found::Symbol(sym) => match s.values.get(&sym.name) {
-            Some(v) => println!("{}", plain(v, sym.kind)),
-            None if sym.kind == Kind::Bool => println!("false"),
-            None => return Err(inactive(sym, &s.values)),
-        },
+        Found::Symbol(sym) => {
+            let (value, text) = match s.values.get(&sym.name) {
+                Some(v) => (config_value(v, sym.kind), plain(v, sym.kind)),
+                None if sym.kind == Kind::Bool => (Some(ConfigValue::Bool(false)), "false".into()),
+                None => return Err(inactive(sym, &s.values)),
+            };
+            json::output(
+                &json!({"key": sym.name, "kind": sym.kind.name(), "value": value}),
+                |_| println!("{text}"),
+            );
+        }
     }
     Ok(())
 }
@@ -214,7 +224,22 @@ fn explain(s: &Session, key: &str) -> Result<()> {
         None if kind == Kind::Bool => "false".to_owned(),
         None => "(inactive)".to_owned(),
     };
+    // With --json the rows are collected as `{label, text}`; a row without
+    // a label continues the one above it.
+    let rows: std::cell::RefCell<Vec<serde_json::Value>> = Default::default();
     let row = |label: &str, text: &str| {
+        if json::enabled() {
+            let mut rows = rows.borrow_mut();
+            let label = match label {
+                "" => rows
+                    .last()
+                    .map_or("", |r| r["label"].as_str().unwrap_or("")),
+                l => l,
+            }
+            .to_owned();
+            rows.push(serde_json::json!({"label": label, "text": text}));
+            return;
+        }
         let label = if label.is_empty() {
             String::new()
         } else {
@@ -231,6 +256,9 @@ fn explain(s: &Session, key: &str) -> Result<()> {
         }
     };
     let help = |help: &Option<String>| {
+        if json::enabled() {
+            return;
+        }
         if let Some(help) = help {
             println!();
             for line in help.lines() {
@@ -246,7 +274,9 @@ fn explain(s: &Session, key: &str) -> Result<()> {
                 (Some((lo, hi)), _) => format!(", {lo}..={hi}"),
                 _ => String::new(),
             };
-            println!("{}  ({}{range})", sym.name, sym.kind.name());
+            if !json::enabled() {
+                println!("{}  ({}{range})", sym.name, sym.kind.name());
+            }
             menu(&sym.path, &sym.title);
             let now = s.values.get(&sym.name);
             let selected = why
@@ -335,10 +365,20 @@ fn explain(s: &Session, key: &str) -> Result<()> {
                 }
             }
             help(&sym.help);
+            json::set_data(&serde_json::json!({
+                "name": sym.name,
+                "kind": sym.kind.name(),
+                "value": now.and_then(|v| config_value(v, sym.kind)),
+                "rows": rows.take(),
+                "help": sym.help,
+            }));
         }
         Found::Choice(c) => {
-            println!("{}  (choice)", c.name);
+            if !json::enabled() {
+                println!("{}  (choice)", c.name);
+            }
             menu(&c.path, &c.title);
+            let mut options = Vec::new();
             let selected = s.values.selected(c);
             let default = defaults.selected(c);
             let width = c.options.iter().map(String::len).max().unwrap_or(0);
@@ -366,7 +406,15 @@ fn explain(s: &Session, key: &str) -> Result<()> {
                 } else {
                     " "
                 };
-                println!("  {star} {o:<width$}  {title}{marks}");
+                options.push(serde_json::json!({
+                    "name": o,
+                    "title": title,
+                    "selected": Some(o.as_str()) == selected,
+                    "default": Some(o.as_str()) == default,
+                }));
+                if !json::enabled() {
+                    println!("  {star} {o:<width$}  {title}{marks}");
+                }
             }
             if let Some(dep) = &c.depends_on {
                 row("depends on", &explain(dep));
@@ -380,6 +428,14 @@ fn explain(s: &Session, key: &str) -> Result<()> {
                 }
             }
             help(&c.help);
+            json::set_data(&serde_json::json!({
+                "name": c.name,
+                "kind": "choice",
+                "value": selected,
+                "options": options,
+                "rows": rows.take(),
+                "help": c.help,
+            }));
         }
     }
     Ok(())
@@ -430,6 +486,7 @@ fn diff(s: &Session) -> Result<()> {
     let config = s.config();
     let mut own = Vec::new();
     let mut derived = Vec::new();
+    let (mut own_json, mut derived_json) = (Vec::new(), Vec::new());
     for sym in s.menus.symbols.values().filter(|s| s.title.is_some()) {
         let k = &sym.name;
         let (now, was) = (s.values.get(k), defaults.get(k));
@@ -453,6 +510,12 @@ fn diff(s: &Session) -> Result<()> {
             (None, Some(was)) => format!("default {}", kconfig::toml_value(was, Some(sym.kind))),
             (None, None) => "inactive by default".to_owned(),
         };
+        let entry = json!({
+            "key": k,
+            "value": config_value(now, sym.kind),
+            "default": was.and_then(|w| config_value(w, sym.kind)),
+            "note": comment,
+        });
         let line = (
             format!("{k} = {}", kconfig::toml_value(now, Some(sym.kind))),
             comment,
@@ -461,9 +524,24 @@ fn diff(s: &Session) -> Result<()> {
             .is_ok_and(|k| config.contains_key(&k))
         {
             own.push(line);
+            own_json.push(entry);
         } else {
             derived.push(line);
+            derived_json.push(entry);
         }
+    }
+    let unchanged: Vec<String> = config
+        .iter()
+        .filter(|(k, v)| defaults.holds(k.as_str(), v))
+        .map(|(k, _)| k.to_string())
+        .collect();
+    if json::enabled() {
+        json::set_data(&json!({
+            "own": own_json,
+            "derived": derived_json,
+            "already_default": unchanged,
+        }));
+        return Ok(());
     }
     let width = own
         .iter()
@@ -488,11 +566,6 @@ fn diff(s: &Session) -> Result<()> {
         println!("\n# Following from the settings above");
         print(&derived);
     }
-    let unchanged: Vec<String> = config
-        .iter()
-        .filter(|(k, v)| defaults.holds(k.as_str(), v))
-        .map(|(k, _)| k.to_string())
-        .collect();
     if !unchanged.is_empty() {
         println!("\n# Already Kconfig's defaults: {}", unchanged.join(", "));
     }
@@ -574,8 +647,18 @@ fn set(mut s: Session, global: &GlobalArgs, assignments: &[String]) -> Result<()
     s.p.project.edit_config(profile.as_deref(), &edits)?;
     let ev = s.evaluator()?;
     let after = ev.eval(&s.defaults_text())?;
+    let mut set = Vec::new();
     for (k, v) in edits.iter().filter_map(|(k, v)| Some((k, v.as_ref()?))) {
         let kind = s.menus.symbols[k.as_str()].kind;
+        set.push(json!({
+            "key": k.as_str(),
+            "value": v,
+            "previous": before.get(k.as_str()).and_then(|w| config_value(w, kind)),
+            "table": match &profile {
+                Some(p) => format!("profile.{p}.config"),
+                None => "config".to_owned(),
+            },
+        }));
         let was = match before.get(k.as_str()) {
             Some(w) if before.holds(k.as_str(), v) => {
                 format!(" (was already {})", kconfig::toml_value(w, Some(kind)))
@@ -605,6 +688,7 @@ fn set(mut s: Session, global: &GlobalArgs, assignments: &[String]) -> Result<()
     for problem in ev.report(&s.defaults_text(), &mine, &s.menus, &after)? {
         ui::warn(problem);
     }
+    json::set_data(&json!({"set": set}));
     Ok(())
 }
 

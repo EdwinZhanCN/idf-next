@@ -12,6 +12,7 @@ Supports ESP-IDF `>=6.0, <6.1` on macOS arm64, Linux x86_64 and Linux aarch64.
 
 - Every command and option: [references/commands.md](references/commands.md)
 - Every idf.toml key and its validation: [references/idf-toml.md](references/idf-toml.md)
+- Machine-readable output, every event and result: [references/json-output.md](references/json-output.md)
 - `idf <command> --help` is authoritative for the installed version.
 
 ## Setup
@@ -61,7 +62,27 @@ idf clean                       # this target+profile; --all removes build/
 ```
 
 Global options go before or after the command: `-C <dir>`, `-t <chip>`, `-p <port>`,
-`-r`, `--profile`, `--offline`, `--locked`, `--no-input`, `-v`, `-q`.
+`-r`, `--profile`, `--offline`, `--locked`, `--no-input`, `--json`, `-v`, `-q`.
+
+## Machine-readable output
+
+**Prefer `idf --json <command>` when you need to read a result.** It prints one JSON object
+per line on stdout and nothing else. The last line is the result:
+
+```sh
+idf --json build | tail -n 1
+# {"type":"result","data":{"build_dir":"…","elf":"…","app":"…"},"elapsed_ms":6117,"exit_code":0,"ok":true}
+```
+
+- `ok` / `exit_code` say how it went; `data` holds the answer (`config get` → `value`,
+  `sdk list` → `sdks`, `doctor` → `checks`, …).
+- On failure read `error.message` and `error.help`. idf.toml errors add `file`, `line`,
+  `column`, `label`. With several boards, `error.data.ports` lists them for `-p`.
+- Compiler errors are the `{"type":"log","tool":"ninja",…}` lines before the result.
+- `--json` implies `--no-input`. `monitor`, `run`, `config menu` and `size` are refused with
+  exit code 2 and a `help` naming the alternative.
+
+Details: [references/json-output.md](references/json-output.md).
 
 **The first build downloads a lot.** If the SDK in `idf.lock` (or the latest matching release
 when there is no lock) isn't installed, `idf` fetches the source (~130 MB), toolchains and Python
@@ -143,7 +164,8 @@ You usually have no terminal, so some commands behave differently. Follow these 
 
 - `idf doctor` first; `-v` shows CMake configure output and the commands run.
 - Flashing fails with a chip revision error on an ESP32-P4 before v3: add
-  `ESP32P4_SELECTS_REV_LESS_V3 = true` to `[config]` (the error's help says so).
+  `ESP32P4_SELECTS_REV_LESS_V3 = true` to `[config]`; on a v3 chip with that key set, remove
+  it (the error's help says which).
 - Device errors (`could not open port`, `Failed to connect`, `A fatal error occurred`) come from
   esptool or esp-idf-monitor; their usual fixes apply (another program holding the port, boot
   mode, cable).

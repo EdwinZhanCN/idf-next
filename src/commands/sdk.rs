@@ -2,9 +2,10 @@ use crate::cli::{GlobalArgs, SdkAction};
 use crate::idf_support::{self, IdfSpec};
 use crate::project::Project;
 use crate::sdk::{self, Ctx, Installed, Release, Sdk, Target};
-use crate::ui;
+use crate::{json, ui};
 use miette::{Result, bail, miette};
 use semver::Version;
+use serde_json::json;
 
 pub fn run(ctx: &Ctx, global: &GlobalArgs, action: &SdkAction) -> Result<()> {
     match action {
@@ -51,13 +52,21 @@ pub fn run(ctx: &Ctx, global: &GlobalArgs, action: &SdkAction) -> Result<()> {
             let sdk = Sdk::load(&ctx.home, &version)?.ok_or_else(|| {
                 miette!("ESP-IDF {version} is not installed; run `idf sdk install {version}`")
             })?;
-            println!("{}", sdk.idf_path().display());
+            let path = sdk.idf_path();
+            json::output(&json!({"version": version, "path": path}), |_| {
+                println!("{}", path.display())
+            });
             Ok(())
         }
     }
 }
 
 fn ready(installed: &Installed) {
+    json::set_data(&json!({
+        "version": installed.sdk.record.idf.version,
+        "path": installed.sdk.dir,
+        "python": installed.python.record.python.version,
+    }));
     ui::status(
         "Ready",
         format!(
@@ -147,6 +156,32 @@ fn list(ctx: &Ctx, global: &GlobalArgs) -> Result<()> {
         .flatten()
         .and_then(|p| p.current_lock().map(|l| l.idf.version.clone()));
     let versions = sdk::installed_versions(&ctx.home);
+    if json::enabled() {
+        let mut sdks = Vec::new();
+        for (v, complete) in &versions {
+            let python: Vec<String> = match complete {
+                true => Sdk::load(&ctx.home, v)?
+                    .map(|s| {
+                        s.python_envs()
+                            .iter()
+                            .map(|e| e.record.python.version.to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                false => Vec::new(),
+            };
+            sdks.push(json!({
+                "version": v,
+                "path": ctx.home.sdk(v),
+                "complete": complete,
+                "supported": idf_support::supports(v),
+                "python": python,
+                "used_by_project": current.as_ref() == Some(v),
+            }));
+        }
+        json::set_data(&json!({"sdks": sdks}));
+        return Ok(());
+    }
     if versions.is_empty() {
         ui::status(
             "Empty",
@@ -194,6 +229,7 @@ fn remove(ctx: &Ctx, global: &GlobalArgs, version: &str) -> Result<()> {
     let _guard = sdk::lock_home(&ctx.home)?;
     std::fs::remove_dir_all(&dir).map_err(|e| miette!("removing {}: {e}", dir.display()))?;
     ui::status("Removed", format!("ESP-IDF {version} ({})", dir.display()));
+    json::set_data(&json!({"version": version, "path": dir}));
     let used = Project::discover(global.project.as_deref())
         .ok()
         .flatten()

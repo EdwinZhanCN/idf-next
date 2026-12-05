@@ -103,7 +103,16 @@ pub fn finish(outcome: miette::Result<()>) -> ! {
             let data = DATA.lock().unwrap_or_else(|e| e.into_inner()).take();
             result["data"] = data.unwrap_or_else(|| json!({}));
         }
-        Err(report) => result["error"] = error_value(report),
+        Err(report) => {
+            let mut error = error_value(report);
+            // What the command found before it failed (e.g. doctor's checks).
+            if error["data"].is_null()
+                && let Some(data) = DATA.lock().unwrap_or_else(|e| e.into_inner()).take()
+            {
+                error["data"] = data;
+            }
+            result["error"] = error;
+        }
     }
     event(result);
     std::process::exit(code)

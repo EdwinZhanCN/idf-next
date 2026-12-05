@@ -25,6 +25,7 @@ Add a line here whenever something is verified for real; say on what.
 | debug | 2026-12-05, P4 **v1.0** built-in USB-Serial-JTAG, IDF 6.0.3's OpenOCD, no `[debug]`: SDK default `-f board/esp32p4-builtin.cfg`, GDB connects, stops at `app_main`, a software breakpoint in flash (`break crash_here`) hits, no OpenOCD errors, nothing left running after `quit`. `[debug] openocd` with `-c 'adapter speed 5000'` reaches OpenOCD (5000 kHz) and `OPENOCD_COMMANDS` overrides it (3000 kHz). Earlier, on a P4 v1.3, GDB was refused until `-c 'gdb_memory_map disable'` was added (OpenOCD's flash stub faulted at `0x43ff8000`); not rechecked on v1.3, and v1.0 does not need it. |
 | Device commands on P4 v3 | 2026-12-05, ESP32-P4 **v3.2** (self-made board, CH343 bridge), fresh `idf new` project with default config (no `ESP32P4_SELECTS_REV_LESS_V3`): `idf run` flashes (esptool accepts the image), clean boot after the monitor's reset, panic decodes including ROM frames (`_vfiprintf_r in ROM`, rev300 ROM ELF), reboot followed. No JTAG on that board, so `debug` untested on v3. |
 | Device commands over USB-Serial-JTAG | 2026-12-05, same P4 v1.0 through its USB-Serial-JTAG (303a:1001): `idf run` flashes, the monitor's reset (`CHIP_USB_UART_RESET`) gives a clean boot, a panic decodes and the reboot after it is followed. |
+| `--json` | 2026-12-05, esp32p4 project, IDF 6.0.3, no board: `build` (warning shown as ninja `log` lines, `compile` progress, five artifacts; a compile error gives the GCC lines as `log` then `ok:false`), `config get/set/diff/explain`, `doctor`, `env`, `sdk list` each end in one `result` with nothing on stderr. On the P4 v3.2 board (CH343): `--json flash` writes (esptool's lines as `log`, `data` `{port, baud, targets}`), `--json erase --region 0x9000 4K` works; flashing a build that selects `ESP32P4_SELECTS_REV_LESS_V3` is refused by esptool and `error.help` says to remove the key. tests/json.rs covers the offline commands, usage errors and refusals. |
 
 ## Not verified
 
@@ -32,6 +33,7 @@ Add a line here whenever something is verified for real; say on what.
   esp-idf-monitor and `[debug] openocd`.
 - FTDI / ESP-Prog debugging through `[debug] openocd`.
 - Any real chip other than the P4 for flash, monitor, debug, efuse.
+- `--json` with `image`, `erase --partition`, and `add`/`update` against the registry.
 - `coredump` on a real dump (only argument assembly checked).
 - Linux hosts beyond CI's `idf --version`.
 

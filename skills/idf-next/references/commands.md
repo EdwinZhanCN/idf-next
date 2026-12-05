@@ -29,6 +29,7 @@ The options below are available to all commands. They can be written before or a
 | `--offline` | Do not access the network. `idf`'s own downloads and GitHub queries fail immediately, and uv is invoked with its offline arguments. |
 | `--locked` | Fail instead of modifying `idf.lock` when a change would be needed. |
 | `--no-input` | Do not prompt for input. Currently affects only serial port selection: if several boards are found, the command fails and lists the candidates. |
+| `--json` | Write NDJSON events on stdout instead of human output; the last line is the result. Implies `--no-input`. `monitor`, `run`, `config menu`, `size`, `efuse`, `coredump`, `secure`, `debug`, `native` and `completions` refuse it (exit code 2). See [JSON output](json-output.md). |
 | `-v, --verbose...` | More output: shows the output of the CMake configuration step, the command lines executed, network retries, the full output of the component manager, and so on. Can be repeated, but the current implementation only distinguishes whether `-v` is given. Mutually exclusive with `-q`. |
 | `-q, --quiet` | Less output: no status lines or progress bars, and no logo. Warnings and errors are still printed. |
 | `-h, --help` | Print help. |

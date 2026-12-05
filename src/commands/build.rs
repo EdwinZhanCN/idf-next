@@ -131,7 +131,44 @@ pub fn record_dependencies(p: &mut Prepared, locked: bool) -> Result<()> {
 }
 
 pub fn run_build(ctx: &Ctx, global: &GlobalArgs) -> Result<()> {
-    build(ctx, global, "build").map(|_| ())
+    let p = build(ctx, global, "build")?;
+    if crate::json::enabled() {
+        report_artifacts(&p);
+    }
+    Ok(())
+}
+
+/// `artifact` events for what the build produced, and the result's `data`.
+fn report_artifacts(p: &Prepared) {
+    let dir = p.layout.dir();
+    let read = |name: &str| -> Option<serde_json::Value> {
+        serde_json::from_str(&std::fs::read_to_string(dir.join(name)).ok()?).ok()
+    };
+    let desc = read("project_description.json");
+    let field = |k: &str| {
+        desc.as_ref()
+            .and_then(|d| d[k].as_str())
+            .map(|f| dir.join(f))
+    };
+    let elf = field("app_elf");
+    let app = field("app_bin");
+    if let Some(flasher) = read("flasher_args.json") {
+        for kind in ["bootloader", "partition-table", "app"] {
+            if let Some(file) = flasher[kind]["file"].as_str() {
+                crate::json::artifact(kind, &dir.join(file));
+            }
+        }
+    }
+    if let Some(elf) = &elf {
+        crate::json::artifact("elf", elf);
+    }
+    if let Some(name) = desc.as_ref().and_then(|d| d["project_name"].as_str()) {
+        let map = dir.join(format!("{name}.map"));
+        if map.is_file() {
+            crate::json::artifact("map", &map);
+        }
+    }
+    crate::json::set_data(&serde_json::json!({"build_dir": dir, "elf": elf, "app": app}));
 }
 
 /// Remove this target and profile's build directory, or all of `build/`.
@@ -144,10 +181,12 @@ pub fn clean(global: &GlobalArgs, all: bool) -> Result<()> {
     } else {
         layout.dir()
     };
+    let mut removed = Vec::new();
     if dir.exists() {
         fsx::remove_dir_all(&dir)?;
         let shown = dir.strip_prefix(&project.root).unwrap_or(&dir);
         ui::status("Removed", shown.display().to_string());
+        removed.push(dir.clone());
     }
     // A link into a removed build is dangling; drop it.
     let link = project.root.join("compile_commands.json");
@@ -157,7 +196,9 @@ pub fn clean(global: &GlobalArgs, all: bool) -> Result<()> {
         std::fs::remove_file(&link)
             .into_diagnostic()
             .wrap_err_with(|| format!("removing {}", link.display()))?;
+        removed.push(link);
     }
+    crate::json::set_data(&serde_json::json!({"removed": removed}));
     Ok(())
 }
 

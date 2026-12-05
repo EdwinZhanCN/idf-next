@@ -5,8 +5,9 @@ use crate::cli::{GlobalArgs, TargetAction};
 use crate::idf_support::DEFAULT_IDF;
 use crate::manifest::is_project_name;
 use crate::project::Project;
-use crate::{fsx, ui};
+use crate::{fsx, json, ui};
 use miette::{Result, bail};
+use serde_json::json;
 use std::path::Path;
 
 const DEFAULT_CHIP: &str = "esp32";
@@ -71,6 +72,7 @@ fn create(global: &GlobalArgs, dir: &Path) -> Result<()> {
             dir.display()
         ),
     );
+    json::set_data(&json!({"path": abs, "name": name, "target": chip, "idf": DEFAULT_IDF}));
     Ok(())
 }
 
@@ -93,21 +95,26 @@ pub fn target(global: &GlobalArgs, action: &TargetAction) -> Result<()> {
                     "{chip} is not a chip ESP-IDF 6.0 supports as stable; the SDK will decide"
                 ));
             }
+            let previous = project.manifest.project.target.clone();
             project.set_target(chip)?;
             ui::status("Target", format!("{chip} in idf.toml"));
+            json::set_data(&json!({"previous": previous, "target": chip}));
             Ok(())
         }
         TargetAction::List => {
             let current = Project::discover(global.project.as_deref())?
                 .map(|p| p.manifest.project.target.clone());
-            for chip in KNOWN_CHIPS {
-                let mark = if current.as_ref().is_some_and(|c| c.as_str() == *chip) {
-                    "  (this project)"
-                } else {
-                    ""
-                };
-                println!("{chip}{mark}");
-            }
+            let data = json!({"current": current, "chips": KNOWN_CHIPS});
+            json::output(&data, |_| {
+                for chip in KNOWN_CHIPS {
+                    let mark = if current.as_ref().is_some_and(|c| c.as_str() == *chip) {
+                        "  (this project)"
+                    } else {
+                        ""
+                    };
+                    println!("{chip}{mark}");
+                }
+            });
             Ok(())
         }
     }

@@ -445,8 +445,8 @@ impl Evaluator {
             .wrap_err("running kconfgen")?;
         if !out.status.success() {
             return Err(miette::miette!(
-                "kconfgen failed:\n{}",
-                String::from_utf8_lossy(&out.stderr).trim_end()
+                "kconfgen failed{}",
+                crate::ui::failed_output("kconfgen", &String::from_utf8_lossy(&out.stderr))
             ));
         }
         Values::load(&json)
@@ -530,8 +530,8 @@ impl Evaluator {
         let out = child.wait_with_output().into_diagnostic()?;
         if !out.status.success() {
             return Err(miette::miette!(
-                "reading Kconfig failed:\n{}",
-                String::from_utf8_lossy(&out.stderr).trim_end()
+                "reading Kconfig failed{}",
+                crate::ui::failed_output("kconfig", &String::from_utf8_lossy(&out.stderr))
             ));
         }
         let text = crate::fsx::read_to_string(&output)?;

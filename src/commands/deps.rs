@@ -6,8 +6,9 @@ use crate::commands::build::{Prepared, prepare, record_dependencies};
 use crate::deps::{self, Solved};
 use crate::manifest::{Dependency, DependencySource};
 use crate::sdk::Ctx;
-use crate::ui;
+use crate::{json, ui};
 use miette::{IntoDiagnostic, Result, WrapErr, bail, miette};
+use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -113,6 +114,7 @@ pub fn add(
         .ok_or_else(|| miette!("the component manager wrote no dependencies.lock"))?;
 
     let mut edits = Vec::new();
+    let mut added = Vec::new();
     for (name, mut dep, open) in wanted {
         let Some(found) = solved.components.iter().find(|c| c.locked.name == name) else {
             bail!("{name} was not resolved; is it spelled namespace/name?");
@@ -121,10 +123,15 @@ pub fn add(
             *version = format!("^{}", found.locked.version);
         }
         ui::status("Adding", format!("{name} {}", describe(&dep)));
+        added.push(
+            json!({"name": name, "requirement": describe(&dep), "version": found.locked.version}),
+        );
         edits.push((name, Some(dep)));
     }
     p.project.edit_dependencies(&edits)?;
-    finish(&mut p)
+    finish(&mut p)?;
+    json::set_data(&json!({"added": added}));
+    Ok(())
 }
 
 pub fn remove(ctx: &Ctx, global: &GlobalArgs, names: &[String]) -> Result<()> {
@@ -152,7 +159,9 @@ pub fn remove(ctx: &Ctx, global: &GlobalArgs, names: &[String]) -> Result<()> {
     }
     let edits: Vec<_> = names.iter().map(|n| (n.clone(), None)).collect();
     p.project.edit_dependencies(&edits)?;
-    finish(&mut p)
+    finish(&mut p)?;
+    json::set_data(&json!({"removed": names}));
+    Ok(())
 }
 
 pub fn update(ctx: &Ctx, global: &GlobalArgs, names: &[String]) -> Result<()> {
@@ -196,23 +205,24 @@ pub fn update(ctx: &Ctx, global: &GlobalArgs, names: &[String]) -> Result<()> {
     }
     ui::status("Updating", "dependencies");
     finish(&mut p)?;
-    let mut changed = false;
+    let (mut updated, mut added) = (Vec::new(), Vec::new());
     for c in p.project.lock.iter().flat_map(|l| &l.components) {
         match before.get(&c.name) {
             Some(old) if *old == c.version => {}
             Some(old) => {
                 ui::status("Updated", format!("{} {old} -> {}", c.name, c.version));
-                changed = true;
+                updated.push(json!({"name": c.name, "from": old, "to": c.version}));
             }
             None => {
                 ui::status("Added", format!("{} {}", c.name, c.version));
-                changed = true;
+                added.push(json!({"name": c.name, "version": c.version}));
             }
         }
     }
-    if !changed {
+    if updated.is_empty() && added.is_empty() {
         ui::status("Unchanged", "everything is up to date");
     }
+    json::set_data(&json!({"updated": updated, "added": added}));
     Ok(())
 }
 
@@ -239,6 +249,11 @@ pub fn tree(ctx: &Ctx, global: &GlobalArgs) -> Result<()> {
     let p = prepare(ctx, global, "tree")?;
     if p.project.manifest.dependencies.is_empty() {
         ui::status("Tree", "no [dependencies] in idf.toml");
+        json::set_data(&json!({
+            "idf": p.installed.sdk.record.idf.version,
+            "direct": [],
+            "components": [],
+        }));
         return Ok(());
     }
     // Prefer what the last configure solved; solve when there is nothing yet.
@@ -252,6 +267,26 @@ pub fn tree(ctx: &Ctx, global: &GlobalArgs) -> Result<()> {
             resolve(&p)?
         }
     };
+    if json::enabled() {
+        let components: Vec<_> = solved
+            .components
+            .iter()
+            .map(|c| {
+                json!({
+                    "name": c.locked.name,
+                    "version": c.locked.version,
+                    "source": c.locked.source,
+                    "requires": c.requires.iter().map(|(n, _)| n).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        json::set_data(&json!({
+            "idf": p.installed.sdk.record.idf.version,
+            "direct": solved.direct,
+            "components": components,
+        }));
+        return Ok(());
+    }
     let by_name: BTreeMap<&str, &deps::SolvedComponent> = solved
         .components
         .iter()

@@ -137,7 +137,7 @@ impl<'de> Deserialize<'de> for ConfigKey {
 
 /// A Kconfig value. `bool` maps to y/n, integers to int/hex, strings to string
 /// (or to a `choice` member when the symbol is a choice).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(untagged, expecting = "a boolean, an integer or a string")]
 pub enum ConfigValue {
     Bool(bool),

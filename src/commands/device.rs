@@ -78,22 +78,31 @@ fn flash_built(p: &Prepared, port: &PortChoice, sel: Selection, baud: Option<u32
             .env("ESPBAUD", baud.to_string());
         run_tool(cmd, target, "esptool").map_err(|e| flash_hint(p, e))?;
     }
+    crate::json::set_data(&serde_json::json!({
+        "port": port.name,
+        "baud": baud,
+        "targets": sel.targets(),
+    }));
     Ok(())
 }
 
 /// esptool refuses images built for ESP32-P4 v3 on an earlier chip, and IDF
 /// builds for v3 unless told otherwise: say how to build for the others.
 fn flash_hint(p: &Prepared, e: miette::Report) -> miette::Report {
-    let config = Sdkconfig::load(&p.layout.sdkconfig()).unwrap_or_default();
-    if p.layout.target.as_str() == "esp32p4" && !config.is_set("ESP32P4_SELECTS_REV_LESS_V3") {
-        return miette::miette!(
-            help = "If esptool says this chip's revision is not supported: IDF builds for ESP32-P4 v3.x \
-                    unless told otherwise. For an earlier chip, add `ESP32P4_SELECTS_REV_LESS_V3 = true` \
-                    to [config] in idf.toml.",
-            "{e}"
-        );
+    if p.layout.target.as_str() != "esp32p4" {
+        return e;
     }
-    e
+    let config = Sdkconfig::load(&p.layout.sdkconfig()).unwrap_or_default();
+    let help = if config.is_set("ESP32P4_SELECTS_REV_LESS_V3") {
+        "If esptool says the image requires an earlier chip revision: idf.toml sets \
+         `ESP32P4_SELECTS_REV_LESS_V3`, which builds for ESP32-P4 before v3. For a v3 chip, remove it \
+         from [config]."
+    } else {
+        "If esptool says this chip's revision is not supported: IDF builds for ESP32-P4 v3.x \
+         unless told otherwise. For an earlier chip, add `ESP32P4_SELECTS_REV_LESS_V3 = true` \
+         to [config] in idf.toml."
+    };
+    miette::miette!(help = help, "{e}")
 }
 
 // --------------------------------------------------------------- monitor ---
@@ -291,9 +300,20 @@ pub fn erase(ctx: &Ctx, global: &GlobalArgs, what: EraseWhat, baud: Option<u32>)
     let port = serial::select_port(global.port.as_deref(), global.no_input)?;
     let baud = baud.unwrap_or(serial::DEFAULT_FLASH_BAUD).to_string();
 
+    let data = serde_json::json!({
+        "port": port.name,
+        "what": match &what {
+            EraseWhat::All => serde_json::json!("all"),
+            EraseWhat::Partition(name) => serde_json::json!({"partition": name}),
+            EraseWhat::Region(offset, size) => serde_json::json!({
+                "offset": format!("{:#x}", offset.0),
+                "size": format!("{:#x}", size.0),
+            }),
+        },
+    });
     let mut cmd = Command::new(tools.installed().python.python());
     tools.env().apply(&mut cmd);
-    match &what {
+    let erased = match &what {
         EraseWhat::All | EraseWhat::Region(..) => {
             // The command the build's `erase-flash` target runs, with
             // erase-region in its place for a region.
@@ -352,7 +372,10 @@ pub fn erase(ctx: &Ctx, global: &GlobalArgs, what: EraseWhat, baud: Option<u32>)
             ui::status("Erasing", format!("partition {name}"));
             run_tool(cmd, "parttool.py", "parttool")
         }
-    }
+    };
+    erased?;
+    crate::json::set_data(&data);
+    Ok(())
 }
 
 /// The ROM erases whole 4K sectors only; checked before connecting.
@@ -413,11 +436,7 @@ pub fn image(
             };
             let mut cmd = p.build().tool("cmake")?;
             cmd.arg("--build").arg(&dir).arg("--target").arg(target);
-            run_tool(
-                cmd,
-                target,
-                if target == "dfu" { "mkdfu" } else { "esptool" },
-            )?;
+            run_tool(cmd, target, if target == "dfu" { "mkdfu" } else { "mkuf2" })?;
             let built = dir.join(name);
             match &out {
                 Some(o) => {
@@ -438,6 +457,13 @@ pub fn image(
         "Wrote",
         format!("{} ({})", shown.display(), ui::bytes(size)),
     );
+    crate::json::artifact("image", &written);
+    let format = match format {
+        ImageFormat::Bin => "bin",
+        ImageFormat::Uf2 => "uf2",
+        ImageFormat::Dfu => "dfu",
+    };
+    crate::json::set_data(&serde_json::json!({"format": format, "path": written, "bytes": size}));
     Ok(())
 }
 

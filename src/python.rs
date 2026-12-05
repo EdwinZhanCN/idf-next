@@ -75,8 +75,8 @@ impl Uv {
             .wrap_err_with(|| format!("running {}", self.exe.display()))?;
         if !out.status.success() {
             bail!(
-                "{what} failed:\n{}",
-                String::from_utf8_lossy(&out.stderr).trim()
+                "{what} failed{}",
+                ui::failed_output("uv", &String::from_utf8_lossy(&out.stderr))
             );
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())

@@ -8,6 +8,15 @@ pub fn run(ctx: &Ctx, global: &GlobalArgs, shell: bool) -> Result<()> {
     let mut project = Project::require(global.project.as_deref(), "env")?;
     let installed = ensure_project(ctx, &mut project, global.locked)?;
     let env = installed.environment();
+    if crate::json::enabled() {
+        let vars: serde_json::Map<String, serde_json::Value> = env
+            .vars
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone().into()))
+            .collect();
+        crate::json::set_data(&serde_json::json!({"vars": vars, "path": env.path}));
+        return Ok(());
+    }
     print!(
         "{}",
         if shell {

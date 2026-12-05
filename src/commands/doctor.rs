@@ -3,33 +3,64 @@
 use crate::cli::GlobalArgs;
 use crate::home::Home;
 use crate::idf_support;
+use crate::json;
 use crate::platform;
 use crate::project::Project;
 use crate::python::{self, Uv};
 use crate::sdk::{self, Installed, Sdk};
 use crate::tools_json::Selected;
 use miette::Result;
+use serde_json::{Value, json};
 use std::process::Command;
 
 #[derive(Default)]
 struct Report {
     failures: usize,
     warnings: usize,
+    section: String,
+    checks: Vec<Value>,
 }
 
 impl Report {
+    /// Start a group of checks; `heading` is what people see.
+    fn section(&mut self, name: &str, heading: impl AsRef<str>) {
+        self.section = name.to_owned();
+        if !json::enabled() {
+            println!("{}", heading.as_ref());
+        }
+    }
+
+    fn record(&mut self, status: &str, msg: &str, hint: &str) {
+        self.checks.push(json!({
+            "section": self.section,
+            "status": status,
+            "message": msg,
+            "hint": (!hint.is_empty()).then_some(hint),
+        }));
+    }
+
     fn ok(&mut self, msg: impl AsRef<str>) {
-        println!("  \u{2713} {}", msg.as_ref());
+        self.record("ok", msg.as_ref(), "");
+        if !json::enabled() {
+            println!("  \u{2713} {}", msg.as_ref());
+        }
     }
 
     fn warn(&mut self, msg: impl AsRef<str>, hint: impl AsRef<str>) {
         self.warnings += 1;
-        println!("  ! {}\n      {}", msg.as_ref(), hint.as_ref());
+        self.record("warning", msg.as_ref(), hint.as_ref());
+        if !json::enabled() {
+            println!("  ! {}\n      {}", msg.as_ref(), hint.as_ref());
+        }
     }
 
     fn fail(&mut self, msg: impl AsRef<str>, hint: impl AsRef<str>) {
         self.failures += 1;
         let hint = hint.as_ref();
+        self.record("fail", msg.as_ref(), hint);
+        if json::enabled() {
+            return;
+        }
         if hint.is_empty() {
             println!("  \u{2717} {}", msg.as_ref());
         } else {
@@ -40,7 +71,7 @@ impl Report {
 
 pub fn run(home: &Home, global: &GlobalArgs) -> Result<()> {
     let mut r = Report::default();
-    println!("Tool");
+    r.section("tool", "Tool");
     r.ok(format!(
         "idf-next {} (supports ESP-IDF {})",
         env!("CARGO_PKG_VERSION"),
@@ -60,11 +91,22 @@ pub fn run(home: &Home, global: &GlobalArgs) -> Result<()> {
         Ok(Some(project)) => check_project(&mut r, home, &project),
         Ok(None) => check_installed(&mut r, home),
         Err(e) => {
-            println!("Project");
+            r.section("project", "Project");
             r.fail(format!("{e:?}"), "");
         }
     }
 
+    json::set_data(&json!({
+        "checks": r.checks,
+        "failures": r.failures,
+        "warnings": r.warnings,
+    }));
+    if json::enabled() {
+        return match r.failures {
+            0 => Ok(()),
+            f => Err(miette::miette!("{f} problem(s) found")),
+        };
+    }
     println!();
     match (r.failures, r.warnings) {
         (0, 0) => {
@@ -80,7 +122,7 @@ pub fn run(home: &Home, global: &GlobalArgs) -> Result<()> {
 }
 
 fn check_installed(r: &mut Report, home: &Home) {
-    println!("Installed SDKs");
+    r.section("sdks", "Installed SDKs");
     let versions = sdk::installed_versions(home);
     if versions.is_empty() {
         r.ok("none installed (run `idf sdk install <version>` or use a project)");
@@ -103,7 +145,7 @@ fn check_installed(r: &mut Report, home: &Home) {
 }
 
 fn check_project(r: &mut Report, home: &Home, project: &Project) {
-    println!("Project ({})", project.root.display());
+    r.section("project", format!("Project ({})", project.root.display()));
     let m = &project.manifest;
     r.ok(format!(
         "idf.toml: {} for {}, ESP-IDF {}",
@@ -136,7 +178,7 @@ fn check_project(r: &mut Report, home: &Home, project: &Project) {
         lock.python.version
     ));
 
-    println!("SDK");
+    r.section("sdk", "SDK");
     let sdk = match Sdk::load(home, &lock.idf.version) {
         Ok(Some(sdk)) => sdk,
         Ok(None) => {
@@ -183,7 +225,7 @@ fn check_project(r: &mut Report, home: &Home, project: &Project) {
         check_tool(r, &installed, tool, &env);
     }
 
-    println!("Python");
+    r.section("python", "Python");
     let py = installed.python.python();
     match Command::new(&py)
         .args(["-c", "import sys; print(sys.version.split()[0])"])
